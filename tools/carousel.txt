@@ -1,0 +1,7 @@
+# The pictures of the game carousel, one line per set in the order of
+# s18_sets (s18/s18.h): the title screen of each game, from the frames
+# tools/carousel_frames.sh takes. The frame is the 320x240 canvas with the
+# 320x224 picture in its middle (rows 8-231).
+#
+# name     frame                      x0  y0   x1   y1  [vertical]
+mwalk      mwalk/frame_01620.ppm       0   8  320  232
