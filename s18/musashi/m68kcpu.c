@@ -991,6 +991,34 @@ static struct
 static uint spin_fail_pc;
 static int spin_fail_wait, spin_fail_backoff;
 
+/* pico-system18: Wally waits for its vblank routine in a loop that counts its
+ * turns, for a random number: addq.w #1,counter; tst.b flag; beq. The counter
+ * is the only thing a turn changes and the loop does not look at it, so its
+ * turns are skipped too, and added to it (up to where it would pass FFFF,
+ * which sets the X flag). 1 when that was done. */
+static int S18_M68K_HOT(spin_counter)(uint sr)
+{
+	const uint pc = REG_PC - 10; /* the branch is not taken yet */
+	if (s18_m68k_wlog.n != 1 || spin.sr != sr || s18_m68k_fetch16(pc) != 0x5278 ||
+	    s18_m68k_fetch16(pc + 4) != 0x4a38 || s18_m68k_fetch16(pc + 8) != 0x67f6 ||
+	    (s18_m68k_fetch16(pc + 2) ^ s18_m68k_fetch16(pc + 6)) < 2)
+		return 0;
+	uint16_t *const counter = s18_m68k_wlog.p[0];
+	const sint period = spin.cycles - GET_CYCLES();
+	if (period <= 0 || *counter != (uint16_t)(s18_m68k_wlog.old[0] + 1))
+		return 0;
+	sint turns = (GET_CYCLES() - S18_SPIN_MARGIN) / period;
+	if (turns > 0xffff - *counter)
+		turns = 0xffff - *counter;
+	if (turns > 0)
+	{
+		*counter = (uint16_t)(*counter + turns);
+		USE_CYCLES(turns * period);
+		s18_m68k_spins++;
+	}
+	return 1;
+}
+
 void S18_M68K_HOT(s18_m68k_spin_check)(void)
 {
 #if S18_NO_SPIN
@@ -1009,6 +1037,12 @@ void S18_M68K_HOT(s18_m68k_spin_check)(void)
 		spin.valid = 0;
 	}
 	const uint sr = m68ki_get_sr();
+	if (spin.valid && !s18_m68k_wlog.overflow && spin.changes == s18_m68k_changes && spin_counter(sr))
+	{
+		s18_m68k_wlog.n = 0;
+		spin.valid = 0;
+		return;
+	}
 	int same_mem = !s18_m68k_wlog.overflow;
 	for (int i = 0; i < s18_m68k_wlog.n && same_mem; i++)
 		if (*s18_m68k_wlog.p[i] != s18_m68k_wlog.old[i])

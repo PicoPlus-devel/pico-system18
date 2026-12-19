@@ -80,6 +80,8 @@ typedef struct
     uint8_t yaddr[2]; /* the address last written to each YM3438 (the stats) */
     ym3438_t *ym[2];
     rf5c68_t pcm;
+    int32_t pcm_at;  /* the last write to its registers, and to which */
+    uint8_t pcm_reg;
     const uint8_t *rom; /* the sound CPU's region, packed (s18_sound_bank_map) */
     uint32_t rom_size;
     const uint8_t *hot; /* the region's first HOT_BYTES in SRAM, or NULL */
@@ -163,6 +165,8 @@ static void S18_HOT(render_upto)(int upto)
         snd.pos += n;
     }
 }
+
+#define LOOP_PAIR 64 /* Z80 cycles between the halves of a loop address, at most: up to 36 in Hammer Away */
 
 static inline int32_t S18_HOT(now)(void)
 {
@@ -284,7 +288,17 @@ static void S18_HOT(s_write)(z80_t *cpu, uint16_t addr, uint8_t value)
         const unsigned reg = addr & 0xf;
         if (reg > 8)
             return;
-        render_upto(sample_now());
+        /* A loop address's two halves count as one write when the high one
+         * follows the low one at once. Hammer Away starts a note on a channel
+         * that runs all the time, its loop address being the note's: a sample
+         * between the two writes would go by half an address, to another
+         * channel's bytes, and stay there. */
+        const int32_t t = now();
+        const int second = reg == 5 && snd.pcm_reg == 4 && t - snd.pcm_at <= LOOP_PAIR;
+        snd.pcm_reg = (uint8_t)reg;
+        snd.pcm_at = t;
+        if (!second)
+            render_upto(sample_now());
         if (s18_upd_log)
             s18_upd_log(8 + (int)reg, value, sample_now());
         rf5c68_write(&snd.pcm, reg, value);
@@ -422,7 +436,9 @@ void s18_sound_start(s18_alloc_fn fast)
             snd.hot = copy;
         }
     }
-    snd.master_q8 = s18_master_override ? s18_master_override : MASTER_Q8;
+    snd.master_q8 = s18_master_override                 ? s18_master_override
+                    : m.set >= 0 && s18_sets[m.set].gain ? s18_sets[m.set].gain
+                                                         : MASTER_Q8;
     const int rate = chip_rate();
     for (int i = 0; i < 2; i++)
         snd.ym[i] = ym3438_init(i, YM_CLOCK, rate, ym_timer, ym_irq, (void *)(intptr_t)i);
@@ -561,6 +577,9 @@ void S18_HOT(s18_sound_frame)(uint32_t frame, const s18_event_t *events, int nev
     render_upto(n);
     /* the next frame's time starts here: the overshoot carried */
     snd.base -= S18_SOUND_PER_FRAME;
+    snd.pcm_at -= S18_SOUND_PER_FRAME;
+    if (snd.pcm_at < -LOOP_PAIR)
+        snd.pcm_at = -2 * LOOP_PAIR; /* long ago */
     for (int i = 0; i < 2; i++)
         for (int k = 0; k < 2; k++)
             if (snd.due[i][k] != TIMER_OFF)

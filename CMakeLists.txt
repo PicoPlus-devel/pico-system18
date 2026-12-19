@@ -1,6 +1,6 @@
 # pico-system18
-# Sega System 18 (Michael Jackson's Moonwalker) for RP2350 boards with HSTX
-# video output and PSRAM.
+# Sega System 18 (Moonwalker, Shadow Dancer, Alien Storm and seven more) for
+# RP2350 boards with HSTX video output and PSRAM.
 
 cmake_minimum_required(VERSION 3.13)
 
@@ -94,6 +94,8 @@ set(S18_CORE_SRC
     s18/z80.c
     s18/s18.c
     s18/s18_mcu.c
+    s18/s18_controls.c
+    s18/s18_guard.c
     s18/mcs51.c
     s18/s18_sets.c
     s18/s18_load.c
@@ -121,6 +123,12 @@ add_executable(${projectname}
     carousel_art.c
     pico_shared/carousel.cpp
 )
+
+# Hammer Away's and Desert Breaker's upright picture (Tate off) uses a canvas
+# taller than 240 rows, which the video driver scales to the screen:
+# hstx_setFrameSize() in pico_shared/drivers/pico_hdmi, only built when asked
+# for (as pico-toaplan).
+target_compile_definitions(${projectname} PRIVATE HSTX_CUSTOM_FRAME_SIZE=1)
 
 # Only inflate and crc32 are used; everything else in miniz is compiled out.
 target_compile_definitions(${projectname} PRIVATE
@@ -152,6 +160,11 @@ endif()
 # -DS18_AUTOPLAY=1 (with S18_FRAME_STATS): coin, start and play input from the
 # game's start, as the host harness's --coin 2600 --start 2700 --play 2800, to
 # measure play on the board
+# -DS18_TOUR=1 (with both): every set on the card in turn, from attract mode
+# into play, to measure all of them with one flash
+if(S18_TOUR)
+    target_compile_definitions(${projectname} PRIVATE S18_TOUR=1)
+endif()
 if(S18_AUTOPLAY)
     target_compile_definitions(${projectname} PRIVATE S18_AUTOPLAY=1)
 endif()
@@ -241,6 +254,12 @@ target_compile_definitions(${projectname} PUBLIC
     ENABLEDVI=1
     FRENS_FORCE_USB_MSC_IN_SETTINGS=1   # no ROM browser: offer USB drive mode in the in-game settings
     I2S_AUDIO_RING_SIZE=2048            # room for the audio cushion and a whole frame, see pushAudio() in main.cpp
+    # The flash part (main.cpp) ends where the chip itself says it does
+    # (storage_get_flash_jedec_id()); the board header may set less, e.g. 4 MB
+    # for pico2 on the 16 MB Pimoroni Pico Plus 2 (HW_CONFIG 2). The SDK's
+    # flash_range_erase/program hard_assert against this, in release builds
+    # too, so it is the most XIP can reach. Spelled as BootPartition.cmake does.
+    PICO_FLASH_SIZE_BYTES=0x1000000
 )
 
 # ---------------------------------------------------------------------------

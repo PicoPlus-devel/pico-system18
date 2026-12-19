@@ -50,9 +50,9 @@ void splash()
     strcpy(s, "@PaintYourDragon @adafruit");
     putText(SCREEN_COLS / 2 - strlen(s) / 2, 19, s, CBLUE, bgcolorSplash);
 
-    strcpy(s, "Michael Jackson's Moonwalker");
+    strcpy(s, "Ten arcade games of 1989-1992");
     putText(SCREEN_COLS / 2 - strlen(s) / 2, 21, s, fgcolorSplash, bgcolorSplash);
-    strcpy(s, "(c) 1990 Sega.");
+    strcpy(s, "(c) Sega and others.");
     putText(SCREEN_COLS / 2 - strlen(s) / 2, 22, s, fgcolorSplash, bgcolorSplash);
     strcpy(s, "Not affiliated with the rights holders.");
     putText(SCREEN_COLS / 2 - strlen(s) / 2, 23, s, fgcolorSplash, bgcolorSplash);

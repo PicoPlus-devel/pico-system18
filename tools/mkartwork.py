@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-mkartwork.py - build the pico-bootLoader menu tiles of pico-system16.
+mkartwork.py - build the pico-bootLoader menu tiles of pico-system18.
 
-    tools/capture_footage.sh ~/roms/arcade ~/tmp/system16_footage
-    tools/mkartwork.py --footage ~/tmp/system16_footage --bootloader ../pico-bootLoader/emu/assets
+    tools/capture_footage.sh ~/roms/arcade ~/tmp/system18_footage
+    tools/mkartwork.py --footage ~/tmp/system18_footage --bootloader ../pico-bootLoader/emu/assets
 
-writes DIR/themes/0/system16.png (640x480) and DIR/themes/1/system16.png
+writes DIR/themes/0/system18.png (640x480) and DIR/themes/1/system18.png
 (320x240). Run the bootloader's tools/png2raw.py on the two PNGs afterwards to
 build their .444/.555 caches. The screensaver image built into the firmware,
 DefaultSS*.c, is made by tools/mkdefaultss.py.
@@ -13,22 +13,22 @@ DefaultSS*.c, is made by tools/mkdefaultss.py.
 The ROM sets are not part of this project, so neither are pictures of the
 games: they are taken from your own ROM sets by the host harness
 (tools/capture_footage.sh), then laid out here. The footage folder holds two
-320x240 PPM frames (the canvas, the picture in its middle) for each of the six
-games, title-<game>.ppm and play-<game>.ppm.
+kinds of 320x240 PPM frames (the canvas, the picture in its middle) for six
+games each, title-<game>.ppm and play-<game>.ppm.
 
 The tiles follow the two themes of pico-bootLoader, with the geometry of its
-tools/make_category_art.py, as a collage of the six games:
+tools/make_category_art.py, as a collage of some of the ten games:
 
     theme 0   640x480: flat saturated ground, a huge ghosted silhouette (a
-              battle axe), a boxed badge on the left with the six title
+              throwing star), a boxed badge on the left with six title
               screens, two by three, the wordmark and a rule
     theme 1   320x240: six slanted panels of play, three over three, each
               a game's whole picture at half size, white wordmark across
               the middle
 
-Requires numpy and ffmpeg (with librsvg). From pico-tmnt's tools/mkartwork.py
-(from pico-rastan's, pico-ddragon's and pico-salamander's, derived from
-pico-1943's).
+Requires numpy and ffmpeg (with librsvg). From pico-system16's
+tools/mkartwork.py (from pico-tmnt's, pico-rastan's, pico-ddragon's and
+pico-salamander's, derived from pico-1943's).
 """
 
 import argparse
@@ -41,8 +41,8 @@ import tempfile
 import numpy as np
 
 # the games, in the order of the badge (left to right, top to bottom)
-GAMES = ("goldnaxe", "altbeast", "aurail", "wb3", "ddux", "sdi")
-WORDMARK = "SYSTEM 16"
+GAMES = ("mwalk", "shdancer", "astorm", "ddcrew", "lghost", "cltchitr")
+WORDMARK = "SYSTEM 18"
 # the rows of the canvas that hold the 320x224 picture
 PIC_Y0, PIC_H = 8, 224
 
@@ -103,28 +103,24 @@ def decode_png(path):
 # Theme 0, geometry from pico-bootLoader's tools/make_category_art.py
 # ---------------------------------------------------------------------------
 T0_W, T0_H = 640, 480
-T0_GROUND, T0_TINT = "#1c3d8c", "#2a4fa3"
+T0_GROUND, T0_TINT = "#6b1d4f", "#822c63"
 BADGE_X, BADGE_Y, BADGE_W, BADGE_H = 2, 186, 90, 108
 BADGE_FRAME = 8
 RULE_Y, RULE_TH = 229, 2
 DASH_X0, DASH_X1 = 94, 108
 TEXT_X, TEXT_BASELINE, TEXT_SIZE = 114, 246, 45
 
-# The ghosted silhouette: a double-bitted battle axe in a 100x100 box. `knock`
-# is punched back out of it in the ground colour: the rivet and the grip.
+# The ghosted silhouette: Shadow Dancer's throwing star, four blades in a
+# 100x100 box. `knock` is punched back out of it in the ground colour: the hole
+# in its middle.
 SHIP_HULL = (
-    '<rect x="47" y="4" width="6" height="94" rx="3"/>'
-    '<path d="M47 15 L31 19 C22 9 14 4 8 1 C1 17 1 37 8 53 C14 50 22 45 31 35 L47 39 Z"/>'
-    '<path d="M53 15 L69 19 C78 9 86 4 92 1 C99 17 99 37 92 53 C86 50 78 45 69 35 L53 39 Z"/>'
+    '<path d="M50 0 C53 18 57 30 63 37 C70 43 82 47 100 50 C82 53 70 57 63 63 C57 70 53 82 50 100 '
+    'C47 82 43 70 37 63 C30 57 18 53 0 50 C18 47 30 43 37 37 C43 30 47 18 50 0 Z"/>'
 )
-SHIP_KNOCK = (
-    '<circle cx="50" cy="27" r="2.5"/>'
-    '<rect x="45" y="84" width="10" height="2"/>'
-    '<rect x="45" y="89" width="10" height="2"/>'
-)
-WATERMARK = (500, 330, 300, 24)  # centre x, centre y, box size, rotation
+SHIP_KNOCK = '<circle cx="50" cy="50" r="6"/>'
+WATERMARK = (500, 300, 340, 16)  # centre x, centre y, box size, rotation
 
-# The badge: the six title screens, two by three, on black. The badge
+# The badge: six title screens, two by three, on black. The badge
 # picture's size is the aspect of the badge's inside, 74x92; each title is
 # cut to fill its cell, around the middle of the picture.
 BADGE_ART_W, BADGE_ART_H = 224, 278
@@ -241,8 +237,8 @@ def panel(col, row):
 # the panels, left to right, top row first: the game, and the x in its
 # 320-pixel picture to put in the middle of the panel
 PANELS = (
-    ("altbeast", 150), ("goldnaxe", 190), ("wb3", 150),
-    ("aurail", 220), ("ddux", 120), ("sdi", 200),
+    ("shdancer", 120), ("mwalk", 235), ("ddcrew", 170),
+    ("astorm", 140), ("lghost", 130), ("wwallyj", 170),
 )
 T1_TEXT_Y, T1_TEXT_SIZE, T1_STROKE = 132, 33, "#101820"
 
@@ -287,7 +283,7 @@ def main():
     args = ap.parse_args()
 
     for theme, make in (("0", theme0_tile), ("1", theme1_tile)):
-        path = os.path.join(args.bootloader, "themes", theme, "system16.png")
+        path = os.path.join(args.bootloader, "themes", theme, "system18.png")
         make(path, args.footage)
         print("wrote", path)
     return 0

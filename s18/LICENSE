@@ -20,8 +20,19 @@ The emulated board in this directory is built from these sources:
   s18_vdp.c, s18_vdp.h
       The 315-5313 VDP layer, after MAME's src/devices/video/315_5313.cpp
       (license BSD-3-Clause, copyright-holders David Haywood): the ports,
-      the registers, DMA, the planes, the window and the sprites. Written
-      for this project; GNU General Public License v3.0.
+      the registers, the planes, the window and the sprites. Written for
+      this project; GNU General Public License v3.0.
+
+  s18_controls.c
+      Laser Ghost's guns and Wally wo Sagase!'s trackballs, after MAME's
+      src/mame/sega/segas18.cpp, src/devices/machine/msm6253.cpp and
+      src/devices/machine/upd4701.cpp (license BSD-3-Clause,
+      copyright-holders Aaron Giles, AJR and smf). Written for this project;
+      GNU General Public License v3.0.
+
+  s18_guard.c
+      The softening of flashing effects. Written for this project; GNU
+      General Public License v3.0.
 
   s18_sound.c, s18_load.c, s18_sets.c
       After MAME's src/mame/sega/segas18.cpp (license BSD-3-Clause,

@@ -32,8 +32,9 @@
  * its line goes in at the slot the mixing latch names: 0 under the
  * background's drawn pixels, 1 over the background, 2 over the foreground,
  * 3 over the text; it marks its priority for the sprites when the latch's
- * bit 0 is set. Tiles come from 8 banks of 1024 (the I/O chip's
- * port H); there is no sprite bank remap.
+ * bit 0 is set. Tiles come from 8 banks of 1024, set through the I/O
+ * chip's port H or, on the newer ROM boards, by writes to the program ROM;
+ * those also set the 16 banks of the sprites.
  *
  * Drawn in bands of rows, from the top down, straight into the canvas's
  * colours: the row's sprites first (into a line of their own, with the span
@@ -60,11 +61,10 @@ static uint8_t S18_RAM_DATA eff5[2][32];
 
 /* a row in the making: the tilemaps' priorities and the sprites, with the
  * span the sprites cover */
-static uint8_t S18_RAM_DATA row_pri[S18_W];
-static uint16_t S18_RAM_DATA row_spr[S18_W];
+static uint8_t S18_RAM_DATA __attribute__((aligned(4))) row_pri[S18_W];
+static uint16_t S18_RAM_DATA __attribute__((aligned(4))) row_spr[S18_W];
 static int spr_x0, spr_x1;
 /* the VDP's line (CRAM indices, 0 nothing) and its colours */
-static uint8_t S18_RAM_DATA vdp_line[S18_W];
 static uint16_t S18_RAM_DATA vdp_pal[64];
 /* The columns the line's sprite rows cover, as merged spans, for the mix
  * (spr_x0..spr_x1 when there are more than S18_MAX_SPANS apart). */
@@ -106,12 +106,12 @@ static void vdp_palette(void);
 /* The sprites of the frame, in list order, with where their drawing is. */
 typedef struct
 {
-    const uint16_t *data; /* the bank */
     int16_t top, bottom;  /* screen lines [top, bottom) */
     int16_t xpos;         /* sprite space: 184 is the screen's column 0 */
     int8_t pitch;
     uint8_t flip;
     uint8_t vzoom, hzoom;
+    uint8_t half[2]; /* the bank's halves of 64 KB in the part (S18_BANKS_SPRITES) */
     uint16_t colpri;
     /* where the drawing is: the next row, its address before the step, the
      * vertical zoom's accumulator */
@@ -120,8 +120,16 @@ typedef struct
     uint8_t zacc;
 } spr_t;
 
+/* the tilemaps' pages and the text layer's rows as they are drawn: the
+ * machine's, or what the flashing guard holds */
+static uint16_t page[4];
+static const uint16_t *text_cells = m.textram;
+
 static spr_t S18_RAM_DATA spr[128];
 static int nspr;
+/* those on the line (sprites_line), and the lines that holds for */
+static uint8_t S18_RAM_DATA on_line[128];
+static int n_on_line, on_line_from, on_line_to;
 
 /* The host harness's choice of what is drawn (--layers): bit 0 the text,
  * 1 the foreground, 2 the background, 3 the sprites. */
@@ -198,6 +206,21 @@ void s18_video_init(void)
     nspr = 0;
 }
 
+void s18_video_reset_banks(void)
+{
+    for (int i = 0; i < 8; i++)
+        s18_video_tile_bank(i, (unsigned)i);
+    for (int i = 0; i < 16; i++)
+        m.sprite_bank[i] = (uint8_t)i;
+}
+
+void s18_video_tile_bank(int i, unsigned bank)
+{
+    const uint8_t *map = s18_sets[m.set].bank_map[S18_BANKS_TILES];
+    bank %= (unsigned)s18_banks((s18_set_id_t)m.set, m.variant, S18_BANKS_TILES, NULL);
+    m.tile_base[i] = (map ? map[bank] : bank) << 10;
+}
+
 void s18_video_reset(void)
 {
     nspr = 0;
@@ -211,13 +234,17 @@ static inline uint16_t rgb555(uint8_t r, uint8_t g, uint8_t b)
 
 static void rebuild_palette(void)
 {
+    const int all = s18_guard_fresh();
     for (int i = 0; i < 2048; i++)
     {
         const uint16_t v = m.palram[i]; /* sBGR BBBB GGGG RRRR */
         const int r = ((v >> 12) & 0x01) | ((v << 1) & 0x1e);
         const int g = ((v >> 13) & 0x01) | ((v >> 3) & 0x1e);
         const int b = ((v >> 14) & 0x01) | ((v >> 7) & 0x1e);
-        pal16[i] = (uint16_t)(rgb555(pal_normal[r], pal_normal[g], pal_normal[b]) | (v & 0x8000));
+        uint16_t c = (uint16_t)(rgb555(pal_normal[r], pal_normal[g], pal_normal[b]) | (v & 0x8000));
+        if (c != pal16[i] || all || s18_guard_held(S18_HOLD_PAL + i))
+            c = s18_guard_hold(S18_HOLD_PAL + i, c);
+        pal16[i] = c;
     }
     m.palette_dirty = 0;
     m.stats.palette_rebuilds++;
@@ -245,12 +272,24 @@ void S18_HOT(s18_render_begin)(void)
 {
     if (m.set < 0)
         return;
-    if (m.palette_dirty)
+    s18_guard_begin();
+    if (m.palette_dirty || s18_guard_holds(S18_HOLD_PAL, 2048))
         rebuild_palette();
-    if (s18_vdp_cram_dirty)
+    if (s18_vdp_cram_dirty || s18_guard_holds(S18_HOLD_CRAM, 64))
         vdp_palette();
-    const uint16_t *base = (const uint16_t *)m.part[S18_P_SPRITES];
-    const uint32_t numbanks = m.part_size[S18_P_SPRITES] / 0x20000;
+    for (int i = 0; i < 4; i++)
+        page[i] = s18_guard_hold(S18_HOLD_PAGE + i, m.latched_page[i]);
+    uint16_t hs[2];
+    s18_vdp_held = 0;
+    if (s18_vdp_hscroll(hs))
+        for (int i = 0; i < 2; i++)
+        {
+            s18_vdp_hold[i] = s18_guard_hold(S18_HOLD_HSCROLL + i, hs[i]);
+            s18_vdp_held |= s18_vdp_hold[i] != hs[i];
+        }
+    s18_vdp_begin();
+    const uint8_t *map = s18_sets[m.set].bank_map[S18_BANKS_SPRITES];
+    const int numbanks = s18_banks((s18_set_id_t)m.set, m.variant, S18_BANKS_SPRITES, NULL) / 2;
     nspr = 0;
     for (int s = 0; s < 128; s++)
     {
@@ -258,14 +297,15 @@ void S18_HOT(s18_render_begin)(void)
         if (d[2] & 0x8000)
             break; /* the end of the list */
         const int bottom = d[0] >> 8, top = d[0] & 0xff;
-        int bank = (d[4] >> 8) & 0xf; /* MAME's default bank list */
+        int bank = m.sprite_bank[(d[4] >> 8) & 0xf];
         if ((d[2] & 0x4000) || top >= bottom || bank == 255 || !numbanks)
             continue;
         if (top >= S18_H)
             continue;
-        bank %= (int)numbanks;
+        bank %= numbanks;
         spr_t *t = &spr[nspr++];
-        t->data = base + 0x10000 * bank;
+        for (int h = 0; h < 2; h++)
+            t->half[h] = map ? map[bank * 2 + h] : (uint8_t)(bank * 2 + h);
         t->top = (int16_t)top;
         t->bottom = (int16_t)bottom;
         t->xpos = (int16_t)(d[1] & 0x1ff);
@@ -278,6 +318,7 @@ void S18_HOT(s18_render_begin)(void)
         t->addr = d[3];
         t->zacc = 0;
     }
+    on_line_from = on_line_to = 0; /* the first line finds its sprites */
     m.stats.sprites_drawn = (uint32_t)nspr;
     text_rows_scan();
 }
@@ -286,7 +327,10 @@ void S18_HOT(s18_render_begin)(void)
  * the row's address already stepped. */
 static void S18_HOT(sprite_row)(const spr_t *t, uint16_t addr)
 {
-    const uint16_t *data = t->data;
+    /* each half of the bank, for addresses as they are in the bank */
+    const uint16_t *const base = (const uint16_t *)m.part[S18_P_SPRITES];
+    const uint16_t *const data[2] = {base + t->half[0] * 0x8000, base + t->half[1] * 0x8000 - 0x8000};
+#define S18_SPR_WORD(adr) (data[(adr) >> 15][adr])
     const int hzoom = t->hzoom;
     const uint16_t colpri = t->colpri;
     int xacc = 4 * hzoom;
@@ -302,7 +346,8 @@ static void S18_HOT(sprite_row)(const spr_t *t, uint16_t addr)
         const int flip = t->flip;
         for (;;)
         {
-            const uint32_t w = flip ? data[--a] : data[++a];
+            a = (uint16_t)(flip ? a - 1 : a + 1);
+            const uint32_t w = S18_SPR_WORD(a);
             /* the 4 pixels in drawing order, the first in the top nibble */
             const uint32_t px = flip ? ((w & 0x000f) << 12) | ((w & 0x00f0) << 4) | ((w & 0x0f00) >> 4) | (w >> 12)
                                      : w;
@@ -342,65 +387,94 @@ static void S18_HOT(sprite_row)(const spr_t *t, uint16_t addr)
             add_span(x0, x1);
         return;
     }
-    int lo = S18_W, hi = -1;
-    for (;;)
+    /* Zoomed: a pixel is left out when the accumulator overflows. The row
+     * ends after a word whose last pixel is 15, or 511 columns on. The span
+     * is from where it starts to where it ends. */
+    const int flip = t->flip;
+    uint32_t px;
+    do
     {
         if (((xpos - x) & 0x1ff) == 1)
             break;
-        uint16_t pixels;
-        int order;
-        if (!t->flip)
+        a = (uint16_t)(flip ? a - 1 : a + 1);
+        const uint32_t w = S18_SPR_WORD(a);
+        px = flip ? ((w & 0x000f) << 12) | ((w & 0x00f0) << 4) | ((w & 0x0f00) >> 4) | (w >> 12) : w;
+        const unsigned sx = (unsigned)(x - 184);
+        if ((xacc & 0x3f) + 4 * hzoom < 0x40 && sx <= S18_W - 4)
         {
-            pixels = data[++a];
-            order = 12;
-        }
-        else
-        {
-            pixels = data[--a];
-            order = 0;
-        }
-        int pix = 0;
-        for (int k = 0; k < 4; k++)
-        {
-            const int sh = t->flip ? 4 * k : 12 - 4 * k;
-            pix = (pixels >> sh) & 0xf;
-            xacc = (xacc & 0x3f) + hzoom;
-            if (xacc < 0x40)
-            {
-                const int sx = x - 184;
-                if ((unsigned)sx < S18_W && pix != 0 && pix != 15)
-                {
-                    row_spr[sx] = (uint16_t)(colpri | pix);
-                    if (sx < lo)
-                        lo = sx;
-                    if (sx > hi)
-                        hi = sx;
-                }
-                x++;
-            }
-        }
-        (void)order;
-        if (pix == 15)
-            break;
+            /* none of the four left out */
+            uint16_t *o = &row_spr[sx];
+#define S18_SPR(k)                                                                                                     \
+    {                                                                                                                  \
+        const uint32_t c = (px >> (12 - 4 * (k))) & 0xf;                                                                \
+        if (c != 0 && c != 15)                                                                                         \
+            o[k] = (uint16_t)(colpri | c);                                                                             \
     }
-    if (lo <= hi)
-        add_span(lo, hi + 1);
+            S18_SPR(0); S18_SPR(1); S18_SPR(2); S18_SPR(3);
+#undef S18_SPR
+            xacc = (xacc & 0x3f) + 4 * hzoom;
+            x += 4;
+            continue;
+        }
+        for (int sh = 12; sh >= 0; sh -= 4)
+        {
+            xacc = (xacc & 0x3f) + hzoom;
+            if (xacc >= 0x40)
+                continue;
+            const uint32_t c = (px >> sh) & 0xf;
+            const unsigned kx = (unsigned)(x - 184);
+            if (kx < S18_W && c != 0 && c != 15)
+                row_spr[kx] = (uint16_t)(colpri | c);
+            x++;
+        }
+    } while ((px & 0xf) != 15);
+    int x0 = xpos - 184, x1 = x - 184;
+    if (x0 < 0)
+        x0 = 0;
+    if (x1 > S18_W)
+        x1 = S18_W;
+    if (x0 < x1)
+        add_span(x0, x1);
 }
 
 /* The sprites' rows for screen line y, into row_spr (0xffff where none),
  * and the span they cover, [spr_x0, spr_x1): every sprite in the list
- * stepped to y (their rows above are passed, not drawn). */
+ * stepped to y (their rows above are passed, not drawn). Those on the line
+ * are kept until the line where one starts or ends. */
+static void S18_HOT(sprites_find)(int y)
+{
+    int to = S18_H, n = 0;
+    for (int i = 0; i < nspr; i++)
+    {
+        const int top = spr[i].top, bottom = spr[i].bottom;
+        if (y >= bottom)
+            continue;
+        if (y < top)
+        {
+            if (top < to)
+                to = top;
+            continue;
+        }
+        if (bottom < to)
+            to = bottom;
+        on_line[n++] = (uint8_t)i;
+    }
+    n_on_line = n;
+    on_line_from = y;
+    on_line_to = to;
+}
+
 static void S18_HOT(sprites_line)(int y)
 {
     spr_x0 = S18_W;
     spr_x1 = 0;
     nspans = 0;
     spans_coarse = 0;
-    for (int i = 0; i < nspr; i++)
+    if (y < on_line_from || y >= on_line_to)
+        sprites_find(y);
+    for (int i = 0; i < n_on_line; i++)
     {
-        spr_t *t = &spr[i];
-        if (y < t->top || y >= t->bottom)
-            continue;
+        spr_t *t = &spr[on_line[i]];
         while (t->y <= y)
         {
             /* advance a row; the vertical zoom's carry skips one more */
@@ -427,16 +501,16 @@ static void S18_HOT(sprites_line)(int y)
  * the reads from PSRAM cost */
 static uint32_t S18_RAM_DATA test_tiles[128 * 8];
 #define TILE_GFX ((const uint32_t *)test_tiles)
-#define TILE_MASK 127u
+#define TILE_CODE(code) ((code) & 127u)
 #else
 #define TILE_GFX ((const uint32_t *)m.part[S18_P_TILES])
-#define TILE_MASK (m.part_size[S18_P_TILES] / 32 - 1)
+#define TILE_CODE(code) (code)
 #endif
 
 /* A bit per tile, set when it has no pixel (pen 0 on all its rows): such a
  * tile is skipped without reading it from PSRAM, which the text layer and
- * the foreground are mostly made of. Sets with more tiles than this mark
- * none. */
+ * the foreground are mostly made of. Tiles past this many count as having
+ * pixels. */
 #define S18_MAX_TILES 32768
 static uint32_t S18_RAM_DATA tile_empty[S18_MAX_TILES / 32];
 
@@ -446,9 +520,11 @@ void s18_video_scan_tiles(void)
     memcpy(test_tiles, m.part[S18_P_TILES] + 32 * 0x400, sizeof(test_tiles));
 #endif
     const uint32_t *gfx = (const uint32_t *)m.part[S18_P_TILES];
-    const uint32_t n = m.part_size[S18_P_TILES] / 32;
+    uint32_t n = m.part_size[S18_P_TILES] / 32;
+    if (n > S18_MAX_TILES)
+        n = S18_MAX_TILES;
     memset(tile_empty, 0, sizeof(tile_empty));
-    if (!gfx || n > S18_MAX_TILES)
+    if (!gfx)
         return;
     for (uint32_t t = 0; t < n; t++)
     {
@@ -462,27 +538,45 @@ void s18_video_scan_tiles(void)
 
 static inline int tile_is_empty(uint32_t code)
 {
-    code &= S18_MAX_TILES - 1;
-    return (tile_empty[code >> 5] >> (code & 31)) & 1;
+    return code < S18_MAX_TILES && ((tile_empty[code >> 5] >> (code & 31)) & 1);
 }
 
 /* which of the text layer's 28 rows show a tile (text_row's tiles) */
 static void S18_HOT(text_rows_scan)(void)
 {
-    const uint32_t tmask = TILE_MASK;
-    const uint32_t bank = (uint32_t)m.tile_bank[0] << 10;
+    const uint32_t bank = m.tile_base[0];
     uint32_t rows = 0;
+    /* one tile over half of it or more, as a flash? */
+    uint16_t fill = m.textram[8 * 64 + 24 + 16];
+    if (tile_is_empty(TILE_CODE(bank + (fill & 0x1ff))))
+        fill = 0;
+    int n = 0;
+    for (int r = 0; r < S18_H / 8 && fill; r++)
+        for (int c = 0; c < S18_W / 8; c++)
+            n += m.textram[r * 64 + 24 + c] == fill;
+    if (n < (S18_H / 8) * (S18_W / 8) / 2)
+        fill = 0;
+    text_cells = s18_guard_text(m.textram, fill);
     for (int r = 0; r < S18_H / 8; r++)
     {
-        const uint16_t *row = &m.textram[r * 64 + 24];
+        const uint16_t *row = &text_cells[r * 64 + 24];
         for (int c = 0; c < S18_W / 8; c++)
-            if (!tile_is_empty((bank + (row[c] & 0x1ff)) & tmask))
+            if (!tile_is_empty(TILE_CODE(bank + (row[c] & 0x1ff))))
             {
                 rows |= 1u << r;
                 break;
             }
     }
     text_rows = rows;
+}
+
+/* The VDP's line when the layer being drawn lies under it, or NULL: a tile
+ * with all its pixels covered is not drawn. */
+static const uint8_t *cover;
+
+static inline int covered(const uint8_t *c, int x)
+{
+    return c && s18_all4(S18_WORD(c + x)) && s18_all4(S18_WORD(c + x + 4));
 }
 
 /* pixels [x0, x1) of screen row y of a scrolling layer with these scroll
@@ -492,7 +586,6 @@ static void S18_HOT(layer_span)(uint16_t *d, int x0, int x1, int y, uint16_t pag
                                 int opaque, int pri, int lmark)
 {
     const uint32_t *gfx = TILE_GFX;
-    const uint32_t tmask = TILE_MASK;
     const int vy = (y + yscroll) & 511;
     const int qy = (vy >> 8) << 1;
     const uint16_t *rowbase[2];
@@ -506,10 +599,10 @@ static void S18_HOT(layer_span)(uint16_t *d, int x0, int x1, int y, uint16_t pag
     int x = x0;
     /* System 18: 8 banks of 1024 tiles (MAME's tilemap_16b_tile_info with
      * numbanks 8) */
-    uint32_t banks[8];
-    for (int b = 0; b < 8; b++)
-        banks[b] = (uint32_t)m.tile_bank[b] << 10;
+    const uint32_t *const banks = m.tile_base;
     const uint32_t *grow = gfx + ty; /* row ty of tile 0 */
+    const uint8_t *const over = cover;
+    uint32_t blank = 0x10000; /* the last entry seen of a tile without pixels: mostly the same */
     while (x < x1)
     {
         if ((vx & 7) == 0 && x + 8 <= x1)
@@ -527,7 +620,9 @@ static void S18_HOT(layer_span)(uint16_t *d, int x0, int x1, int y, uint16_t pag
                 for (int xx = x; xx < xe; xx += 8, o += 8)
                 {
                     const uint32_t data = *tp++;
-                    const uint32_t code = (banks[(data >> 10) & 7] | (data & 0x3ff)) & tmask;
+                    if (covered(over, xx))
+                        continue;
+                    const uint32_t code = TILE_CODE(banks[(data >> 10) & 7] | (data & 0x3ff));
                     const uint32_t px = grow[code * 8];
                     const uint16_t *pal = &pal16[(data >> 3) & 0x3f8];
 #define S18_OPQ(k) o[k] = pal[(px >> (4 * (k))) & 7]
@@ -550,14 +645,27 @@ static void S18_HOT(layer_span)(uint16_t *d, int x0, int x1, int y, uint16_t pag
                 for (int xx = x; xx < xe; xx += 8, o += 8)
                 {
                     const uint32_t data = *tp++;
-                    const uint32_t code = (banks[(data >> 10) & 7] | (data & 0x3ff)) & tmask;
-                    if (tile_is_empty(code))
+                    if (data == blank || covered(over, xx))
                         continue;
+                    const uint32_t code = TILE_CODE(banks[(data >> 10) & 7] | (data & 0x3ff));
+                    if (tile_is_empty(code))
+                    {
+                        blank = data;
+                        continue;
+                    }
                     const uint32_t px = grow[code * 8];
                     if (!px)
                         continue;
                     const uint16_t *pal = &pal16[(data >> 3) & 0x3f8];
-                    if (pri && xx < spr_x1 && xx + 8 > spr_x0)
+                    const int whole = ((px - 0x11111111u) & ~px & 0x88888888u) == 0; /* no pen 0 (pens are 0-7) */
+                    const int marks = pri && xx < spr_x1 && xx + 8 > spr_x0;
+                    if (marks && whole)
+                    {
+                        const uint32_t mark = (uint32_t)((data & 0x8000) ? 2 * lmark : lmark) * 0x01010101u;
+                        S18_WORD(&row_pri[xx]) |= mark;
+                        S18_WORD(&row_pri[xx + 4]) |= mark;
+                    }
+                    if (marks && !whole)
                     {
                         const uint8_t mark = (uint8_t)((data & 0x8000) ? 2 * lmark : lmark);
                         uint8_t *rp = &row_pri[xx];
@@ -574,9 +682,8 @@ static void S18_HOT(layer_span)(uint16_t *d, int x0, int x1, int y, uint16_t pag
                         S18_TRM(4); S18_TRM(5); S18_TRM(6); S18_TRM(7);
 #undef S18_TRM
                     }
-                    else if (((px - 0x11111111u) & ~px & 0x88888888u) == 0)
+                    else if (whole)
                     {
-                        /* no pen 0 among the 8 (pens are 0-7): all drawn */
 #define S18_TRS(k) o[k] = pal[(px >> (4 * (k))) & 7]
                         S18_TRS(0); S18_TRS(1); S18_TRS(2); S18_TRS(3);
                         S18_TRS(4); S18_TRS(5); S18_TRS(6); S18_TRS(7);
@@ -605,7 +712,7 @@ static void S18_HOT(layer_span)(uint16_t *d, int x0, int x1, int y, uint16_t pag
         if (n > x1 - x)
             n = x1 - x;
         const uint16_t data = rowbase[vx >> 9][(vx & 511) >> 3];
-        const uint32_t code = (banks[(data >> 10) & 7] | (data & 0x3ff)) & tmask;
+        const uint32_t code = TILE_CODE(banks[(data >> 10) & 7] | (data & 0x3ff));
         const uint16_t *pal = &pal16[((data >> 6) & 0x7f) << 3];
         uint16_t *o = d + x;
         if (tile_is_empty(code))
@@ -661,7 +768,7 @@ static void S18_HOT(layer_row)(uint16_t *d, int which, int y, int pri, int opaqu
 {
     const uint16_t xscroll = m.latched_xscroll[which];
     const uint16_t yscroll = m.latched_yscroll[which];
-    const uint16_t pages = m.latched_page[which];
+    const uint16_t pages = page[which];
     const uint16_t rowscroll = m.textram[0xf80 / 2 + 0x40 / 2 * which + y / 8];
     uint16_t effx = (xscroll & 0x8000) ? rowscroll : xscroll;
     uint16_t effpages = pages;
@@ -669,20 +776,27 @@ static void S18_HOT(layer_row)(uint16_t *d, int which, int y, int pri, int opaqu
     if (alt)
     {
         effx = m.latched_xscroll[which + 2];
-        effpages = m.latched_page[which + 2];
+        effpages = page[which + 2];
     }
     const int sx = (0xc0 - effx) & 0x3ff;
     if (yscroll & 0x8000)
     {
-        /* column scroll: a Y per 16 pixels, the columns starting at -8 */
-        for (int x = -8; x < S18_W; x += 16)
+        /* column scroll: a Y per 16 pixels, the columns starting at -8;
+         * those beside each other with the same Y at once */
+        const uint16_t *const ys = &m.textram[0xf16 / 2 + 0x40 / 2 * which];
+        int from = 0, effy = -1;
+        for (int c = 0; c <= S18_W / 16; c++)
         {
-            int effy = m.textram[0xf16 / 2 + 0x40 / 2 * which + (x + 8) / 16];
-            if (alt)
-                effy = m.latched_yscroll[which + 2];
-            const int xa = x < 0 ? 0 : x, xb = x + 16 > S18_W ? S18_W : x + 16;
-            layer_span(d, xa, xb, y, effpages, sx, effy & 0x1ff, opaque, pri, lmark);
+            const int cy = (alt ? m.latched_yscroll[which + 2] : ys[c]) & 0x1ff;
+            const int x = c ? c * 16 - 8 : 0;
+            if (cy != effy && x > from)
+            {
+                layer_span(d, from, x, y, effpages, sx, effy, opaque, pri, lmark);
+                from = x;
+            }
+            effy = cy;
         }
+        layer_span(d, from, S18_W, y, effpages, sx, effy, opaque, pri, lmark);
     }
     else
     {
@@ -697,16 +811,21 @@ static void S18_HOT(text_row)(uint16_t *d, int y, int pri)
     if (!((text_rows >> (y >> 3)) & 1))
         return;
     const uint32_t *gfx = TILE_GFX;
-    const uint32_t tmask = TILE_MASK;
-    const uint16_t *row = &m.textram[(y >> 3) * 64 + 24];
+    const uint16_t *row = &text_cells[(y >> 3) * 64 + 24];
     const int ty = y & 7;
-    const uint32_t bank = (uint32_t)m.tile_bank[0] << 10;
+    const uint32_t bank = m.tile_base[0];
+    uint32_t blank = 0x10000; /* as in layer_span */
     for (int c = 0; c < S18_W / 8; c++)
     {
         const uint16_t data = row[c];
-        const uint32_t code = (bank + (data & 0x1ff)) & tmask;
-        if (tile_is_empty(code))
+        if (data == blank)
             continue;
+        const uint32_t code = TILE_CODE(bank + (data & 0x1ff));
+        if (tile_is_empty(code))
+        {
+            blank = data;
+            continue;
+        }
         uint32_t px = gfx[code * 8 + (uint32_t)ty];
         if (!px)
             continue;
@@ -756,24 +875,47 @@ static void vdp_palette(void)
     for (int i = 0; i < 64; i++)
     {
         const uint16_t c = s18_vdp_cram[i]; /* 0000BBB0GGG0RRR0 */
-        vdp_pal[i] = rgb555(level[((c >> 1) & 7) << 1], level[((c >> 5) & 7) << 1], level[((c >> 9) & 7) << 1]);
+        const uint16_t v = rgb555(level[((c >> 1) & 7) << 1], level[((c >> 5) & 7) << 1], level[((c >> 9) & 7) << 1]);
+        vdp_pal[i] = s18_guard_hold(S18_HOLD_CRAM + i, v);
     }
     s18_vdp_cram_dirty = 0;
 }
 
-/* MAME's draw_vdp: the VDP's pixels over the row, marking their priority */
-static void S18_HOT(vdp_mix)(uint16_t *d, int pri, uint8_t vdppri)
+/* MAME's draw_vdp: the VDP's pixels over the row, marking their priority.
+ * Of a pixel's marks only the highest counts (see the sprites in
+ * s18_render_rows), and vdppri is not below those of the layers under the
+ * VDP: so it replaces them. solid: no pixel is 0. */
+static void S18_HOT(vdp_mix)(uint16_t *d, int mark, uint8_t vdppri, int solid)
 {
-    for (int x = 0; x < S18_W; x++)
+    const uint8_t *const line = s18_vdp_pixels;
+    for (int x = 0; x < S18_W; x += 4)
     {
-        const uint8_t v = vdp_line[x];
-        if (v)
+        const uint32_t v = *(const uint32_t *)(line + x);
+        if (!v)
+            continue;
+#define S18_VDP(k) vdp_pal[(v >> (8 * (k))) & 0xff]
+        if (solid || s18_all4(v))
         {
-            d[x] = vdp_pal[v];
-            if (pri)
-                row_pri[x] |= vdppri;
+            *(uint32_t *)(d + x) = S18_VDP(0) | ((uint32_t)S18_VDP(1) << 16);
+            *(uint32_t *)(d + x + 2) = S18_VDP(2) | ((uint32_t)S18_VDP(3) << 16);
+            continue;
         }
+        if (v & 0xff)
+            d[x] = S18_VDP(0);
+        if (v & 0xff00)
+            d[x + 1] = S18_VDP(1);
+        if (v & 0xff0000)
+            d[x + 2] = S18_VDP(2);
+        if (v >> 24)
+            d[x + 3] = S18_VDP(3);
+#undef S18_VDP
     }
+    if (mark)
+        for (int x = spr_x0 & ~3; x < spr_x1; x += 4)
+        {
+            uint32_t *const rp = (uint32_t *)&row_pri[x];
+            *rp = s18_over4(vdppri * 0x01010101u, *(const uint32_t *)(line + x), *rp);
+        }
 }
 
 /* a pixel's shadow or highlight (bit 15: its colour's) */
@@ -781,6 +923,18 @@ static inline uint16_t S18_HOT(effect)(uint16_t p)
 {
     const uint8_t *e = eff5[p >> 15];
     return (uint16_t)((e[(p >> 10) & 31] << 10) | (e[(p >> 5) & 31] << 5) | e[p & 31]);
+}
+
+/* a sprites' pixel s (or 0xffff) over d, if its priority p is above the
+ * marks there: (1 << p) > marks */
+static inline void sprite_pixel(uint16_t *d, uint32_t s, uint32_t marks)
+{
+    if (s == 0xffff || (marks >> ((s >> 10) & 3)))
+        return;
+    if ((s & 0x03f0) == 0x03f0)
+        *d = effect(*d);
+    else
+        *d = pal16[0x400 | (s & 0x3ff)];
 }
 
 void S18_HOT(s18_render_rows)(uint16_t *fb, int stride, int y0, int y1)
@@ -819,12 +973,20 @@ void S18_HOT(s18_render_rows)(uint16_t *fb, int stride, int y0, int y1)
         /* the VDP's line, if it shows anything: drawn at the mixing
          * latch's slot (MAME's segas18_state::screen_update) */
         S18_PROF_START(t6);
-        const int vdp = m.vdp_enable && (vm & 16) && s18_vdp_line(y, vdp_line);
+        const int vdp = m.vdp_enable && (vm & 16) ? s18_vdp_line(y) : 0;
         S18_PROF_ADD(13, t6);
         const int vdplayer = (m.vdp_mixing >> 1) & 3;
         const uint8_t vdppri = (uint8_t)((m.vdp_mixing & 1) ? 1 << vdplayer : 0);
         S18_PROF_START(t1);
-        if (vm & 4)
+        /* What the VDP covers is not drawn, when the sprites do not need its
+         * marks (over the background it gets them when it is drawn again).
+         * Not at all under a whole line of it. */
+        const int hides = vdp && (!pri || vdppri || vdplayer == 0);
+        cover = hides ? s18_vdp_pixels : NULL;
+        const int under = hides && vdp == 2 ? vdplayer : -1; /* the layers up to this slot */
+        if (under >= 0)
+            ;
+        else if (vm & 4)
             layer_row(d, 1, y, pri, 1, 1);
         else
         {
@@ -838,24 +1000,31 @@ void S18_HOT(s18_render_rows)(uint16_t *fb, int stride, int y0, int y1)
         {
             /* under the background's drawn pixels: the background again,
              * transparent, over the VDP */
-            vdp_mix(d, pri, vdppri);
+            vdp_mix(d, pri && hides, vdppri, vdp == 2);
+            cover = NULL;
             if (vm & 4)
                 layer_row(d, 1, y, pri, 0, 1);
         }
         if (vdp && vdplayer == 1)
-            vdp_mix(d, pri, vdppri);
+        {
+            vdp_mix(d, pri && hides, vdppri, vdp == 2);
+            cover = NULL;
+        }
         S18_PROF_ADD(9, t1);
         S18_PROF_START(t4);
-        if (vm & 2)
+        if ((vm & 2) && under < 2)
             layer_row(d, 0, y, pri, 0, 2);
         if (vdp && vdplayer == 2)
-            vdp_mix(d, pri, vdppri);
+        {
+            vdp_mix(d, pri && hides, vdppri, vdp == 2);
+            cover = NULL;
+        }
         S18_PROF_ADD(8, t4);
         S18_PROF_START(t5);
-        if (vm & 1)
+        if ((vm & 1) && under < 3)
             text_row(d, y, pri);
         if (vdp && vdplayer == 3)
-            vdp_mix(d, pri, vdppri);
+            vdp_mix(d, pri && hides, vdppri, vdp == 2);
         S18_PROF_ADD(10, t5);
         S18_PROF_ADD(5, t1);
         S18_PROF_START(t3);
@@ -863,23 +1032,21 @@ void S18_HOT(s18_render_rows)(uint16_t *fb, int stride, int y0, int y1)
         for (int i = 0; i < ns; i++)
         {
             const int xa = spans_coarse ? spr_x0 : span_a[i], xb = spans_coarse ? spr_x1 : span_b[i];
-            for (int x = xa; x < xb; x++)
+            /* by twos, to pass quickly where there is none */
+            for (int x = xa & ~1; x < xb; x += 2)
             {
-                const uint16_t s = row_spr[x];
-                if (s == 0xffff)
+                uint32_t *const two = (uint32_t *)&row_spr[x];
+                const uint32_t w = *two;
+                if (w == 0xffffffffu)
                     continue;
-                row_spr[x] = 0xffff;
-                const int p = (s >> 10) & 3;
-                if ((1 << p) > row_pri[x])
-                {
-                    if ((s & 0x03f0) == 0x03f0)
-                        d[x] = effect(d[x]);
-                    else
-                        d[x] = pal16[0x400 | (s & 0x3ff)];
-                }
+                *two = 0xffffffffu;
+                sprite_pixel(d + x, w & 0xffff, row_pri[x]);
+                sprite_pixel(d + x + 1, w >> 16, row_pri[x + 1]);
             }
         }
         S18_PROF_ADD(6, t3);
+        if (m.controls == S18_CTL_GUN)
+            s18_controls_row(d, y);
     }
     S18_PROF_ADD(4, t0);
 }

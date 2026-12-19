@@ -1,8 +1,8 @@
 # pico-system18
 
-**v0.1** is the first release: the arcade game Michael Jackson's Moonwalker on RP2350 boards with PSRAM, on an HDMI monitor or the Fruit Jam Touch Deck.
+**v0.1** is the first release: ten arcade games of Sega's System 18 board, among them Michael Jackson's Moonwalker, Shadow Dancer and Alien Storm, on RP2350 boards with PSRAM, on an HDMI monitor or the Fruit Jam Touch Deck.
 
-An emulator of the arcade game Michael Jackson's Moonwalker (Sega, 1990), a game of Sega's System 18 board, for RP2350 boards with PSRAM and HDMI output. Besides HDMI, LCD screens are supported, starting with the Fruit Jam Touch Deck.
+An emulator of ten arcade games of Sega's System 18 board (1989-1992) for RP2350 boards with PSRAM and HDMI output. Besides HDMI, LCD screens are supported, starting with the Fruit Jam Touch Deck.
 
 # General Info
 
@@ -17,9 +17,12 @@ An emulator of the arcade game Michael Jackson's Moonwalker (Sega, 1990), a game
 
 ## v0.1
 
-- First release: *Michael Jackson's Moonwalker*, from MAME's decrypted ROM sets, in the World, US or Japan version, with music, sound effects and sampled sound. See [Game data](https://github.com/PicoPlus-devel/pico-system18#game-data) in the readme for the files that are needed.
-- Two players, each with a controller.
-- The game runs at 60 Hz, which is 4.8% faster than the arcade board.
+- First release, with ten games: *Michael Jackson's Moonwalker*, *Shadow Dancer*, *Alien Storm*, *Bloxeed*, *Clutch Hitter*, *D. D. Crew*, *Desert Breaker*, *Hammer Away*, *Laser Ghost* and *Wally wo Sagase!*. See [Game data](https://github.com/PicoPlus-devel/pico-system18#game-data) in the readme for the files that are needed.
+- With more than one game on the SD card, a carousel lets you choose.
+- Two players, each with a controller. In Laser Ghost the D-pad moves a sight in place of the cabinet's gun, and in Wally wo Sagase! it replaces the trackball.
+- Strongly flashing effects are softened by default, because they can trigger seizures in people with photosensitive epilepsy. The setting *Flashing* shows them as in the arcade.
+- Desert Breaker and Hammer Away are shown upright, or full screen on a monitor turned on its side with *Tate mode*.
+- The games run at 60 Hz, which is 4.8% faster than the arcade board. In the busiest scenes of some games, such as Alien Storm and Laser Ghost, not every picture is drawn; the speed of the game and its sound do not change.
 - The DIP switches can be changed in the settings menu. Saving a change restarts the game.
 - There are no save states, and a high score is kept only until the board is reset or switched off.
 - Tested on the Adafruit Fruit Jam. The other boards have not been tested yet.

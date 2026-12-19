@@ -37,6 +37,8 @@ C_SRC=(
   s18/z80.c
   s18/s18.c
   s18/s18_mcu.c
+  s18/s18_controls.c
+  s18/s18_guard.c
   s18/mcs51.c
   s18/s18_sets.c
   s18/s18_load.c

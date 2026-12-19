@@ -1,6 +1,7 @@
 /*
- * picoSystem18 - Sega System 18 (Michael Jackson's Moonwalker) for RP2350
- * boards with HSTX video output and PSRAM.
+ * picoSystem18 - Sega System 18 (Michael Jackson's Moonwalker, Shadow Dancer,
+ * Alien Storm and seven more) for RP2350 boards with HSTX video output and
+ * PSRAM.
  *
  * Boots the pico_shared framework, finds the ROM sets on the SD card, and
  * runs the board (s18/) one frame per display frame. The core has no Pico
@@ -10,14 +11,19 @@
  *
  * Like the other arcade games of this family there is no ROM browser:
  *   - menu() is never called; only the settings menu (SELECT + START) is used.
- *   - the game is read from its folder below /roms/arcade (MWALK): MAME's
- *     zip, merged, or a split clone zip, as a zip or unzipped. With more
- *     than one game on the card a menu at start-up offers them (the game
- *     played last is chosen after 10 seconds); with one, it starts.
- *   - the machine's data (about 4.9 MB) is built in PSRAM at every start; a
- *     board without PSRAM shows a screen saying so.
+ *   - a game is read from its folder below /roms/arcade (MWALK, SHDANCER,
+ *     ...): MAME's zip, merged, or a split clone zip, as a zip or unzipped.
+ *     With more than one game on the card a menu at start-up offers them;
+ *     with one, it starts.
+ *   - the machine's data (0.7 to 7.9 MB) is built in PSRAM at every start; a
+ *     board without PSRAM shows a screen saying so. Desert Breaker's 10.7 MB
+ *     do not fit: its program and sound data are kept in flash (see "The
+ *     flash part").
  *
- * The picture is 320x224, in the middle of the 320x240 canvas.
+ * The picture is 320x224, in the middle of the 320x240 canvas. Hammer Away
+ * and Desert Breaker are vertical: with Tate off they are turned up, on a
+ * canvas of 240x320; the Tate settings show the raster for a monitor on its
+ * side.
  *
  * The board runs at 384 MHz, as pico-salamander does: the 68000 and the
  * 8751, the drawing (the System 16 layers and the VDP) and the controllers
@@ -44,7 +50,9 @@
 // pico-bootLoader attract mode may start this application (bootloader builds only, see
 // pico_shared/attract.h); not on a board without PSRAM, where the loader also leaves it out of
 // attract mode.
-FRENS_ATTRACT_DIRS_PSRAM("/roms/arcade/MWALK");
+FRENS_ATTRACT_DIRS_PSRAM("/roms/arcade/MWALK|/roms/arcade/SHDANCER|/roms/arcade/ASTORM|/roms/arcade/BLOXEED|"
+                         "/roms/arcade/CLTCHITR|/roms/arcade/DDCREW|/roms/arcade/DESERTBR|/roms/arcade/HAMAWAY|"
+                         "/roms/arcade/LGHOST|/roms/arcade/WWALLYJ");
 #include "FrensFonts.h"
 #include "carousel.h"
 #include "carousel_art.h"
@@ -56,7 +64,10 @@ FRENS_ATTRACT_DIRS_PSRAM("/roms/arcade/MWALK");
 #include "vumeter.h"
 #include "wiipad.h"
 
+#include "FlashParams.h"
+#include "PicoPlusPsram.h"
 #include "hardware/xip_cache.h"
+#include "miniz.h"
 
 #include "s18.h"
 #include "s18_input.h"
@@ -80,14 +91,14 @@ FRENS_ATTRACT_DIRS_PSRAM("/roms/arcade/MWALK");
 // the middle of the canvas.
 #define DRAW_BAND 16
 
-#if FRENS_LCD
-// HDMI reads a row just after it has been drawn; the SPI LCD (FRENS_LCD) reads
-// the framebuffer at any moment, a column at a time. A band drawn straight into
-// the framebuffer, layer by layer, would show half drawn there (little blocks
-// without the layers in front), so on the LCD a band is drawn here and copied
-// into the framebuffer in whole rows.
-static uint16_t __attribute__((aligned(4))) bandBuf[DRAW_BAND * S18_W];
-#endif
+// A band that does not go straight into the framebuffer is drawn here, and
+// s18_show_band() brings it there in whole pixels: a turned picture, one the
+// flashing guard works on, and every one on the SPI LCD (FRENS_LCD), which
+// reads the framebuffer at any moment, so that a band drawn there layer by
+// layer would show half drawn. Between games, what is copied into flash goes
+// through it as well.
+static_assert(DRAW_BAND % S18_BAND == 0, "S18_BAND is what s18_show_band() takes");
+static uint16_t __attribute__((aligned(4))) bandBuf[S18_BAND * S18_W];
 #define PIC_Y ((SCREENHEIGHT - S18_H) / 2)
 
 #define SAMPLERATE 44100
@@ -104,6 +115,15 @@ static uint16_t __attribute__((aligned(4))) bandBuf[DRAW_BAND * S18_W];
 #else
 #define CHOOSER_TIMEOUT_FRAMES 0
 #endif
+
+// 1 (with S18_FRAME_STATS): every set on the card in turn, from Alien Storm on,
+// TOUR_ATTRACT frames of attract mode and then coins and play by itself up to
+// TOUR_FRAMES, over and over. For measuring all of them with one flash.
+#ifndef S18_TOUR
+#define S18_TOUR 0
+#endif
+#define TOUR_ATTRACT 3900
+#define TOUR_FRAMES 6300
 
 // 1: print the time spent per part of a frame over the serial console every
 // 5 seconds. For measuring a board.
@@ -125,7 +145,7 @@ static uint16_t __attribute__((aligned(4))) bandBuf[DRAW_BAND * S18_W];
 // (see s18_start). A fixed arena, so that its cost shows at link time, and the heap
 // the drivers need is never taken.
 #ifndef S18_ARENA_SIZE
-#define S18_ARENA_SIZE (32 * 1024)
+#define S18_ARENA_SIZE (31 * 1024)
 #endif
 
 static int16_t audioBuf[2 * SAMPLES_PER_FRAME]; // stereo, interleaved
@@ -155,6 +175,20 @@ static int available[S18_SET_COUNT]; // per set: the variant that can be played,
 static int navailable = 0;
 static s18_files_t probed[S18_SET_COUNT];
 static int running = -1;
+#if S18_FRAME_STATS
+static volatile uint32_t soundMaxUs = 0; // core1's longest frame of sound
+
+// Where one round of the main loop spent its time, from the pace to the next
+// pace, in us; and the longest of the window.
+static struct round_t
+{
+    uint32_t total, wait, run, post, begin, draw, push, pushWait, guard, frame;
+} round_, worstRound;
+static uint32_t roundStart = 0;
+static uint32_t over = 0;      // rounds longer than a display frame in the window
+static uint32_t guardSum = 0;  // the flashing guard's share of drawing in the window
+static uint32_t gameFrame = 0; // frames since the set was started
+#endif
 static bool showSettings = false;
 static uint32_t fps = 0;
 static uint64_t lastFrameUs = 0;
@@ -211,7 +245,7 @@ static s18_pads_t pads;
         [MOPT_GENESIS_PAD] = 0,   /* Genesis */                                           \
         [MOPT_NES_PALETTE] = 0,   /* NES */                                               \
         [MOPT_BUTTON_LAYOUT] = 1, /* NES or SNES: pads with four face buttons */          \
-        [MOPT_TATE_MODE] = 0,     /* the games are horizontal */                          \
+        [MOPT_TATE_MODE] = 0,     /* the vertical games': set when one runs */            \
         [MOPT_DISABLE_PSRAM] = 0, /* the game needs PSRAM */                              \
     }
 
@@ -229,10 +263,51 @@ const uint8_t g_available_screen_modes_ct[] = {
 
 // ---------------------------------------------------------------------------
 // Framebuffer access: a contiguous 16-bit RGB555 buffer of 320x240 pixels.
+// Except for a vertical game with Tate off: there the canvas is as tall as the
+// upright picture, 240x320, and the driver scales its rows to the 480 lines of
+// the display (hstx_setFrameSize), so no row is left out. It is the same
+// memory, exactly. As in pico-toaplan.
 // ---------------------------------------------------------------------------
+#define TALL_W SCREENHEIGHT
+#define TALL_H SCREENWIDTH
+static int fbWidth = SCREENWIDTH; // the canvas, and its stride
+static int fbHeight = SCREENHEIGHT;
+
+// Switches between the 320x240 canvas and the tall one. Returns true when it
+// changed, which leaves the screen black.
+static bool setTallCanvas(bool tall)
+{
+    const int w = tall ? TALL_W : SCREENWIDTH;
+    const int h = tall ? TALL_H : SCREENHEIGHT;
+    if (w == fbWidth && h == fbHeight)
+        return false;
+    // read with the other stride, the old picture would show as noise
+    memset(hstx_getframebuffer(), 0, SCREENWIDTH * SCREENHEIGHT * sizeof(uint16_t));
+    if (!hstx_setFrameSize(w, h))
+        panic("hstx_setFrameSize(%d, %d) failed\n", w, h);
+    fbWidth = w;
+    fbHeight = h;
+    return true;
+}
+
 static inline uint16_t *fbLine(int line)
 {
     return hstx_getlineFromFramebuffer(line);
+}
+
+// How the running game's picture lies on the canvas. A vertical game with Tate
+// off is turned up. For a monitor on its side the raster is right as it is when
+// the monitor is turned as the cabinet's was, clockwise for Hammer Away
+// (MAME's ROT90; its bottom on the left, MOPT_TATE_MODE 1) and the other way
+// for Desert Breaker (ROT270; 2), and goes half round otherwise.
+static s18_view_t currentView()
+{
+    const int rot = running >= 0 ? s18_sets[running].rot : 0;
+    if (!rot)
+        return S18_VIEW_RASTER;
+    if (settings.flags.tateMode != 1 && settings.flags.tateMode != 2)
+        return S18_VIEW_UPRIGHT;
+    return (settings.flags.tateMode == 1) == (rot == S18_ROT90) ? S18_VIEW_RASTER : S18_VIEW_TURNED;
 }
 
 static inline uint16_t rgb(uint8_t r, uint8_t g, uint8_t b)
@@ -247,6 +322,7 @@ static inline uint16_t rgb(uint8_t r, uint8_t g, uint8_t b)
 // ---------------------------------------------------------------------------
 static void screenClear(uint16_t bg)
 {
+    setTallCanvas(false); // the text screens are drawn on the 320x240 canvas
     for (int y = 0; y < SCREENHEIGHT; y++)
     {
         uint16_t *dst = fbLine(y);
@@ -370,9 +446,44 @@ static void drawFailedScreen(int set, const char *why)
 }
 
 // ---------------------------------------------------------------------------
-// The set menu, when both sets are on the card (from pico-salamander).
+// The screen while a set loads from the SD card (a few seconds): its title,
+// its version and a bar that the loader fills (s18_load_progress).
+// ---------------------------------------------------------------------------
+#define LOAD_BAR_X0 60
+#define LOAD_BAR_X1 260
+#define LOAD_BAR_Y0 124
+#define LOAD_BAR_Y1 134
+
+static void drawLoadBar(uint32_t done, uint32_t total)
+{
+    const int inner = LOAD_BAR_X1 - LOAD_BAR_X0 - 4;
+    const int fill = LOAD_BAR_X0 + 2 + (total ? (int)((uint64_t)inner * (done < total ? done : total) / total) : 0);
+    for (int y = LOAD_BAR_Y0; y < LOAD_BAR_Y1; y++)
+    {
+        uint16_t *d = fbLine(y);
+        for (int x = LOAD_BAR_X0; x < LOAD_BAR_X1; x++)
+        {
+            const bool edge = y == LOAD_BAR_Y0 || y == LOAD_BAR_Y1 - 1 || x == LOAD_BAR_X0 || x == LOAD_BAR_X1 - 1;
+            const bool gap = y == LOAD_BAR_Y0 + 1 || y == LOAD_BAR_Y1 - 2 || x == LOAD_BAR_X0 + 1 || x == LOAD_BAR_X1 - 2;
+            d[x] = edge ? SCR_FG : (!gap && x < fill) ? SCR_HI : SCR_BG;
+        }
+    }
+}
+
+static void drawLoadingScreen(int set)
+{
+    screenClear(SCR_BG);
+    screenText(-1, 11, s18_sets[set].title, SCR_FILE, SCR_BG);
+    screenText(-1, 13, s18_sets[set].variant_name[available[set]], SCR_FG, SCR_BG);
+    drawLoadBar(0, 1);
+    screenText(-1, 18, "Loading...", SCR_FG, SCR_BG);
+}
+
+// ---------------------------------------------------------------------------
+// The set menu, when more than one set is on the card (from pico-salamander).
 // ---------------------------------------------------------------------------
 
+// LASTSET.TXT holds the folder's name of the game played last.
 static int readLastSet()
 {
 #ifdef S18_FORCE_SET
@@ -385,12 +496,14 @@ static int readLastSet()
 #endif
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
     int set = 0;
-    char c = '0';
+    char name[16] = {};
     UINT br = 0;
     if (fil && f_open(fil, LASTSET_FILE, FA_READ) == FR_OK)
     {
-        if (f_read(fil, &c, 1, &br) == FR_OK && br == 1 && c >= '0' && c < '0' + S18_SET_COUNT)
-            set = c - '0';
+        if (f_read(fil, name, sizeof(name) - 1, &br) == FR_OK)
+            for (int s = 0; s < S18_SET_COUNT; s++)
+                if (strcmp(name, s18_sets[s].folder) == 0)
+                    set = s;
         f_close(fil);
     }
     Frens::f_free(fil);
@@ -399,7 +512,7 @@ static int readLastSet()
 
 static void writeLastSet(int set)
 {
-    if (!sdOk || readLastSet() == set)
+    if (!sdOk || S18_TOUR || readLastSet() == set)
         return;
 #if FRENS_ATTRACT_APP
     if (Frens::attractActive())
@@ -408,11 +521,11 @@ static void writeLastSet(int set)
     f_mkdir(GAMESAVEDIR);
     f_mkdir(SAVEDIR);
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
-    const char c = (char)('0' + set);
+    const char *name = s18_sets[set].folder;
     UINT bw = 0;
     if (fil && f_open(fil, LASTSET_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK)
     {
-        f_write(fil, &c, 1, &bw);
+        f_write(fil, name, (UINT)strlen(name), &bw);
         f_close(fil);
     }
     Frens::f_free(fil);
@@ -538,9 +651,10 @@ static void *fastAlloc(uint32_t size)
     return p;
 }
 
+// NULL when there is no room (Frens::f_malloc() would panic).
 static void *psramAlloc(uint32_t size)
 {
-    return Frens::f_malloc(size);
+    return Frens::isPsramEnabled() ? PicoPlusPsram::getInstance().Malloc(size) : nullptr;
 }
 
 static void psramFree(void *p)
@@ -622,8 +736,10 @@ static void probeSets()
 // The DIP switches: rows of the settings menu while a set runs
 // (menuSetEmulatorOptions in menu.h), kept in a file per set,
 // GAMESAVEDIR/SYSTEM18/<folder>.DIP, with a line per variant,
-// "mwalkd=ff fd": DSW1 and DSW2, in hex. Saving a change restarts the game,
-// which then sees the switches from its start.
+// "mwalkd=ff fd 00": DSW1, DSW2 and the port's own options (S18_DIP_OPTS), in
+// hex; a line without the options takes the options' defaults. Saving a change
+// of a switch restarts the game, which then sees the switches from its start;
+// an option applies at once.
 // ---------------------------------------------------------------------------
 static void dipPath(char *buf, size_t n, int set)
 {
@@ -633,7 +749,8 @@ static void dipPath(char *buf, size_t n, int set)
 static const s18_dip_t *dips = nullptr;
 static int ndips = 0;
 static uint8_t dipPorts[S18_DIP_PORTS];
-static bool dipsChanged = false;
+static bool dipsChanged = false; // a row was changed in the menu
+static bool dipsReset = false;   // ... and a DIP switch with it, not only an option
 // The rows a set can have, eight: dipGets/dipSets below. pico_shared's menu
 // takes up to MENU_MAX_EMULATOR_OPTIONS; the array is not that long, which
 // would only cost SRAM.
@@ -680,8 +797,10 @@ static void readDipFile(int set, uint8_t ports[][S18_DIP_PORTS], bool *have)
                 got[i] = (uint8_t)x;
                 p = end;
             }
-            if (i == S18_DIP_PORTS)
+            if (i >= S18_DIP_OPTS)
             {
+                for (; i < S18_DIP_PORTS; i++)
+                    got[i] = s18_sets[set].dsw[i];
                 memcpy(ports[v], got, sizeof(got));
                 have[v] = true;
             }
@@ -713,8 +832,8 @@ static void saveDips()
             if (!have[v])
                 continue;
             char line[32];
-            const int n = snprintf(line, sizeof(line), "%s=%02x %02x\n", si->variant_set[v],
-                                   ports[v][S18_DIP_DSW1], ports[v][S18_DIP_DSW2]);
+            const int n = snprintf(line, sizeof(line), "%s=%02x %02x %02x\n", si->variant_set[v],
+                                   ports[v][S18_DIP_DSW1], ports[v][S18_DIP_DSW2], ports[v][S18_DIP_OPTS]);
             UINT bw;
             f_write(fil, line, n, &bw);
         }
@@ -738,7 +857,11 @@ static void dipSet(int choice)
     const uint8_t was = dipPorts[dips[K].port];
     s18_dip_select(&dips[K], dipPorts, choice);
     if (dipPorts[dips[K].port] != was)
+    {
         dipsChanged = true;
+        if (dips[K].port != S18_DIP_OPTS)
+            dipsReset = true;
+    }
     if (K == ndips - 1 && dipsChanged)
         saveDips();
 }
@@ -755,7 +878,7 @@ static void (*const dipSets[DIP_ROWS])(int) = {
 static void startDips(int set, int variant)
 {
     dips = s18_variant_dips((s18_set_id_t)set, variant, &ndips);
-    dipsChanged = false;
+    dipsChanged = dipsReset = false;
 
     uint8_t defaults[S18_DIP_PORTS];
     s18_dip_defaults((s18_set_id_t)set, variant, defaults);
@@ -780,6 +903,7 @@ static void startDips(int set, int variant)
 // Starting a set
 // ---------------------------------------------------------------------------
 static void waitSound();
+static bool bordersValid = false; // the rows or columns around the picture are black
 
 // The data of the set started last, built in PSRAM: freed before another set
 // is loaded (the machine is not running then).
@@ -795,6 +919,214 @@ static void freePsramParts()
     }
 }
 
+// ---------------------------------------------------------------------------
+// The flash part: a set whose data does not fit PSRAM (Desert Breaker: 10.7
+// MB) has its program and its sound data, 2.8 MB, copied into flash, where the
+// 68000 and the sound board read them through the XIP cache, as they read
+// PSRAM; the graphics stay in PSRAM. A header in the first sector names the
+// set, its version, its source files and the data's CRC: the copy is made
+// again only when something else was written there (pico-bootLoader flashing a
+// larger application, an emulator's ROM in flash).
+//
+// It is the flash after the program and its settings sector, as pico_shared
+// places a ROM in flash on a board without PSRAM, to the end of the chip (up
+// to the 16 MB XIP reaches). It is written while no game runs: core1 then runs
+// only the display's interrupt and the sound board's idle check, from SRAM
+// (pico_shared's flash progress screen relies on the same). After pico-cps1.
+// ---------------------------------------------------------------------------
+#define FLASH_PART_MAGIC 0x38315353u // "SS18"
+#define FLASH_PART_LAYOUT 1u         // the parts' format (s18_load.c); a change invalidates the copy
+#define FLASH_PART_HEADER 4096u      // a sector for the header, the data after it
+#define FLASH_PARTS ((1u << S18_P_MAIN) | (1u << S18_P_SOUND))
+
+struct FlashPartHeader
+{
+    uint32_t magic, layout;
+    char folder[16];
+    uint32_t variant;
+    uint32_t size[S18_P_COUNT]; // of the parts there, one after another
+    uint32_t crcFiles;          // the source files' CRCs
+    uint32_t crcData;           // the data as written
+};
+
+static uintptr_t flashPart = 0;   // the header's XIP address, or 0: no room
+static uint32_t flashPartRoom = 0; // the bytes for data after the header
+
+static void openFlashPart()
+{
+    const uint32_t exp = Frens::storage_get_flash_jedec_id() & 0xff;
+    const uint32_t chip = exp >= 20 && exp < 32 ? (1u << exp) : 0;
+    const uintptr_t start = (FLASHPARAM_ADDRESS + FLASH_SECTOR_SIZE + 0xffff) & ~(uintptr_t)0xffff;
+    uintptr_t end = XIP_BASE + (chip > 16u * 1024 * 1024 ? 16u * 1024 * 1024 : chip);
+    if (end > XIP_BASE + FLASH_RESERVED_TOP)
+        end -= FLASH_RESERVED_TOP;
+    if (end <= start + FLASH_PART_HEADER)
+        return;
+    flashPart = start;
+    flashPartRoom = (uint32_t)(end - start - FLASH_PART_HEADER) & ~0xfffu;
+    printf("Flash for game data: %lu KB at 0x%08lx\n", (unsigned long)(flashPartRoom / 1024), (unsigned long)start);
+}
+
+// The header the set's parts in flash would have, without the data's CRC.
+// Returns the data's size.
+static uint32_t flashPartHeaderFor(FlashPartHeader *h, int set, int v)
+{
+    memset(h, 0, sizeof(*h));
+    h->magic = FLASH_PART_MAGIC;
+    h->layout = FLASH_PART_LAYOUT;
+    strncpy(h->folder, s18_sets[set].folder, sizeof(h->folder) - 1);
+    h->variant = (uint32_t)v;
+    uint32_t sizes[S18_P_COUNT], total = 0;
+    s18_part_sizes((s18_set_id_t)set, v, sizes);
+    for (int p = 0; p < S18_P_COUNT; p++)
+        if (FLASH_PARTS >> p & 1)
+            total += h->size[p] = sizes[p];
+    const s18_files_t f = s18_parts_files((s18_set_id_t)set, v, FLASH_PARTS);
+    mz_ulong c = MZ_CRC32_INIT;
+    for (int i = 0; i < s18_sets[set].nfiles; i++)
+        if (f >> i & 1)
+            c = mz_crc32(c, (const uint8_t *)&s18_sets[set].files[i].crc, 4);
+    h->crcFiles = (uint32_t)c;
+    return total;
+}
+
+// Whether flash holds the set's parts, whole.
+static bool flashPartValid(int set, int v)
+{
+    if (!flashPart)
+        return false;
+    FlashPartHeader want;
+    const uint32_t total = flashPartHeaderFor(&want, set, v);
+    const FlashPartHeader *have = (const FlashPartHeader *)flashPart;
+    if (total > flashPartRoom || memcmp(have, &want, offsetof(FlashPartHeader, crcData)) != 0)
+        return false;
+    return (uint32_t)mz_crc32(MZ_CRC32_INIT, (const uint8_t *)(flashPart + FLASH_PART_HEADER), total) == have->crcData;
+}
+
+// After a copy into flash the board restarts and starts the set at once:
+// while flash is erased the interrupts are off (up to ~0.2 s a block), the USB
+// host sends no frames, and on the Fruit Jam the onboard hub, and the
+// controller behind it, then stay suspended (pico_shared's ROM writer does
+// the same restart). The set to start goes in watchdog scratch 0 and 1 (the
+// SDK uses 4-7, pico_shared 6 and 7 for pico-bootLoader), which a power cycle
+// clears.
+#define START_AFTER_RESTART FLASH_PART_MAGIC
+
+static void __attribute__((noreturn)) restartToStart(int set)
+{
+    watchdog_hw->scratch[0] = START_AFTER_RESTART;
+    watchdog_hw->scratch[1] = (uint32_t)set;
+    printf("Restarting to start %s\n", s18_sets[set].title);
+    sleep_ms(20); // the message out
+    // watchdog_enable(): pico-bootLoader resumes the application after it
+    watchdog_enable(1, true);
+    while (true)
+        tight_loop_contents();
+}
+
+// The set the board restarted for, or -1.
+static int takeRestartStart()
+{
+    if (watchdog_hw->scratch[0] != START_AFTER_RESTART)
+        return -1;
+    watchdog_hw->scratch[0] = 0;
+    const uint32_t set = watchdog_hw->scratch[1];
+    return set < (uint32_t)S18_SET_COUNT ? (int)set : -1;
+}
+
+// Builds the parts in PSRAM, which has room for them while no game does, and
+// copies them into flash with pico_shared's progress screen; the header last,
+// so that an interrupted copy is not taken for a whole one. nullptr when done,
+// else what went wrong (the failure screen's line).
+static const char *writeFlashPart(int set, int v, const char *dir)
+{
+    FlashPartHeader h;
+    const uint32_t total = flashPartHeaderFor(&h, set, v);
+    if (!flashPart || total > flashPartRoom)
+        return "It needs more flash than this board has.";
+    const uint8_t *parts[S18_P_COUNT];
+    uint32_t sizes[S18_P_COUNT];
+    s18_load_progress = drawLoadBar;
+    const s18_files_t got =
+        s18_load((s18_set_id_t)set, v, &romIo, dir, psramAlloc, psramFree, FLASH_PARTS, parts, sizes);
+    s18_load_progress = nullptr;
+    if (got != s18_parts_files((s18_set_id_t)set, v, FLASH_PARTS))
+        return "Its files could not be read.";
+    const uint32_t ofs = (uint32_t)(flashPart - XIP_BASE), span = (FLASH_PART_HEADER + total + 0xfff) & ~0xfffu;
+    printf("Copying the program and the sound data of %s into flash: %lu KB\n", s18_sets[set].title,
+           (unsigned long)(total / 1024));
+    Frens::flashProgressBegin("Copying game data to flash memory", s18_sets[set].title);
+    // Erased 64 KB at a time ahead of the data, the header's sector first;
+    // programmed through SRAM in 4 KB pieces (while flash is programmed the
+    // QMI is out of XIP mode, and PSRAM, on the same QMI, cannot be read). The
+    // USB host stack is run between the steps, as pico_shared does when it
+    // writes a ROM into flash (the interrupts are off during each).
+    uint8_t *const bounce = (uint8_t *)bandBuf;
+    const uint32_t STEP = 0x10000, PIECE = 4096;
+    static_assert(sizeof(bandBuf) >= 4096, "the copy's bounce buffer");
+    uint32_t erased = 0, at = FLASH_PART_HEADER; // in the flash part
+    mz_ulong crc = MZ_CRC32_INIT;
+    for (int p = 0; p < S18_P_COUNT; p++)
+    {
+        crc = sizes[p] ? mz_crc32(crc, parts[p], sizes[p]) : crc;
+        static_assert(PIECE == 4096, "every part is a multiple of 8 KB");
+        for (uint32_t k = 0; k < sizes[p]; k += PIECE, at += PIECE)
+        {
+            while (erased < span && erased < at + PIECE)
+            {
+                const uint32_t e = span - erased < STEP ? span - erased : STEP;
+                Frens::flashEraseSafe(ofs + erased, e);
+                tuh_task();
+                erased += e;
+            }
+            memcpy(bounce, parts[p] + k, PIECE);
+            Frens::flashProgramSafe(ofs + at, bounce, PIECE);
+            tuh_task();
+            if (((at + PIECE) & (STEP - 1)) == 0 || at + PIECE >= span)
+                Frens::flashProgressUpdate(at + PIECE, span);
+        }
+    }
+    for (int p = 0; p < S18_P_COUNT; p++)
+        if (parts[p])
+            psramFree((void *)parts[p]);
+    h.crcData = (uint32_t)crc;
+    memset(bounce, 0xff, 256);
+    static_assert(sizeof(h) <= 256, "the header fits a page");
+    memcpy(bounce, &h, sizeof(h));
+    Frens::flashProgramSafe(ofs, bounce, 256);
+    xip_cache_invalidate_range(ofs, span);
+    const bool ok = flashPartValid(set, v);
+    Frens::flashProgressEnd(ok);
+    return ok ? nullptr : "It could not be copied into flash.";
+}
+
+// Whether the parts in the mask fit PSRAM as the loader takes them (each its
+// own block, in order), with room for its scratch buffers: tried, then given
+// back.
+static bool partsFit(int set, int v, unsigned mask)
+{
+    uint32_t sizes[S18_P_COUNT];
+    s18_part_sizes((s18_set_id_t)set, v, sizes);
+    void *blk[S18_P_COUNT + 1] = {};
+    bool ok = true;
+    for (int p = 0; p < S18_P_COUNT && ok; p++)
+        if ((mask >> p & 1) && sizes[p])
+            ok = (blk[p] = psramAlloc(sizes[p])) != nullptr;
+    if (ok)
+        ok = (blk[S18_P_COUNT] = psramAlloc(96 * 1024)) != nullptr;
+    for (void *b : blk)
+        if (b)
+            psramFree(b);
+    return ok;
+}
+
+static void failSet(int set, const char *why)
+{
+    running = -1;
+    drawFailedScreen(set, why);
+    state = State::Failed;
+}
+
 static void startSet(int set)
 {
     const int v = available[set];
@@ -804,39 +1136,75 @@ static void startSet(int set)
     uint32_t sizes[S18_P_COUNT];
     const uint64_t t0 = Frens::time_us();
     waitSound(); // the sound board is not running on core1 while it is set up
+    drawLoadingScreen(set); // at once: the load takes some seconds
     freePsramParts();
-    const s18_files_t got = s18_load((s18_set_id_t)set, v, &romIo, dir, psramAlloc, psramFree, parts, sizes);
+
+    unsigned mask = S18_ALL_PARTS; // the parts for PSRAM
+    if (!partsFit(set, v, mask))
+    {
+        mask &= ~FLASH_PARTS;
+        if (!partsFit(set, v, mask))
+            return failSet(set, "It does not fit this board's PSRAM.");
+        if (!flashPartValid(set, v))
+        {
+            if (const char *why = writeFlashPart(set, v, dir))
+                return failSet(set, why);
+            restartToStart(set); // see restartToStart()
+        }
+    }
+    s18_load_progress = drawLoadBar;
+    const s18_files_t got = s18_load((s18_set_id_t)set, v, &romIo, dir, psramAlloc, psramFree, mask, parts, sizes);
+    s18_load_progress = nullptr;
+    if (got != s18_parts_files((s18_set_id_t)set, v, mask))
+        return failSet(set, "Its files could not be read.");
     for (int p = 0; p < S18_P_COUNT; p++)
         psramParts[p] = parts[p];
-    if (got != s18_variant_files((s18_set_id_t)set, v))
+    if (mask != S18_ALL_PARTS)
     {
-        drawFailedScreen(set, "Its files could not be read.");
-        state = State::Failed;
-        return;
+        const FlashPartHeader *h = (const FlashPartHeader *)flashPart;
+        uint32_t at = FLASH_PART_HEADER;
+        for (int p = 0; p < S18_P_COUNT; p++)
+            if (h->size[p])
+            {
+                parts[p] = (const uint8_t *)(flashPart + at);
+                sizes[p] = h->size[p];
+                at += sizes[p];
+            }
+        printf("%s: its program and sound data from flash\n", s18_sets[set].title);
     }
     arenaUsed = arenaKept;
     if (!s18_start((s18_set_id_t)set, v, parts, sizes, fastAlloc, psramAlloc))
-    {
-        drawFailedScreen(set, "Not enough memory.");
-        state = State::Failed;
-        return;
-    }
+        return failSet(set, "Not enough memory.");
     startDips(set, v);
     s18_sound_reset();
     s18_render_begin();
     running = set;
+    // the Tate setting only for a vertical game
+    g_settings_visibility_tm[MOPT_TATE_MODE] = g_settings_visibility_tm_quit[MOPT_TATE_MODE] =
+        s18_sets[set].rot ? 1 : 0;
     writeLastSet(set);
     printf("Started %s (%s) in %lu ms; SRAM arena %lu of %lu bytes (program pages %lu)\n", s18_sets[set].title,
            s18_sets[set].variant_set[v], (unsigned long)((Frens::time_us() - t0) / 1000), (unsigned long)arenaUsed,
            (unsigned long)sizeof(arena), (unsigned long)s18_fast_bytes());
+#if S18_FRAME_STATS
+    gameFrame = roundStart = 0;
+#endif
     s18_pads_reset(&pads);
-    pads.xy_b3 = 0; // A and X (by role): button 1 (Moonwalker has two buttons)
+    pads.xy_b3 = s18_sets[set].nbuttons > 2; // A and X (by role): button 3, or 1 for a game without one
+    bordersValid = false;
     state = State::Game;
+}
+
+// Whether starting the set means a copy into flash first.
+static bool needsCopy(int set)
+{
+    return !partsFit(set, available[set], S18_ALL_PARTS) && !flashPartValid(set, available[set]);
 }
 
 static void enterChooser()
 {
     running = -1;
+    g_settings_visibility_tm[MOPT_TATE_MODE] = g_settings_visibility_tm_quit[MOPT_TATE_MODE] = 0;
     menuSetEmulatorOptions(nullptr, 0); // the DIP switches are those of a running set
     int sel = readLastSet();
     if (available[sel] < 0)
@@ -868,12 +1236,17 @@ static void enterSets()
     {
 #if FRENS_ATTRACT_APP
         // pico-bootLoader attract mode: a random set, which the carousel
-        // runs to before it starts.
+        // runs to before it starts; not one that would first be copied into
+        // flash.
         if (Frens::attractActive())
         {
-            int pick = (int)(get_rand_32() % (uint32_t)navailable);
+            bool ready[S18_SET_COUNT];
+            int n = 0;
             for (int s = 0; s < S18_SET_COUNT; s++)
-                if (available[s] >= 0 && pick-- == 0)
+                n += ready[s] = available[s] >= 0 && !needsCopy(s);
+            int pick = n ? (int)(get_rand_32() % (uint32_t)n) : -1;
+            for (int s = 0; s < S18_SET_COUNT; s++)
+                if (ready[s] && pick-- == 0)
                 {
                     printf("Attract mode: set %d\n", s);
                     enterChooser();
@@ -892,14 +1265,18 @@ static void enterSets()
 // See pico-galagino's main.cpp (from pico-mooncresta): the I2S ring keeps a
 // cushion of AUDIO_CUSHION samples in front of each frame's burst, refilled
 // with silence when the sink has drained, and a frame pushes one sample less
-// or more when the level drifts; the HSTX data-island queue is clocked with
-// the frames and only gets a small cushion when it has run dry. A frame's
-// sound is pushed at the start of the next frame, right after the pace. Runs
-// from SRAM.
+// or more when the level drifts. The HDMI audio queue is clocked with the
+// frames, so its level does not drift, but it holds little more than a frame
+// (HSTX_AUDIO_DI_HIGH_WATERMARK; what comes on top is lost), while a frame's
+// sound comes up to DRAW_LATE_MAX_US late when the drawing takes long. So it
+// keeps a cushion too (HDMI_CUSHION), and takes a frame's sound in parts, as
+// it has room (pumpSound()). Runs from SRAM.
 // ---------------------------------------------------------------------------
-#define AUDIO_CUSHION 512   // ~12 ms
+#define AUDIO_CUSHION 768   // ~17 ms
 #define AUDIO_TRIM_BAND 192 // drift tolerated before a frame is trimmed
-#define HSTX_CUSHION 32     // ~0.7 ms, 8 packets
+#define HSTX_CUSHION 32     // ~0.7 ms, 8 packets: the LCD back-end's, and the menus'
+#define HDMI_CUSHION 560    // ~13 ms
+#define HDMI_FULL (HSTX_AUDIO_DI_HIGH_WATERMARK - 4) // packets of four samples
 
 static inline int16_t applyGain(int x, int gainQ8)
 {
@@ -936,7 +1313,33 @@ static uint32_t audioN;
 static uint32_t diLevelMin = UINT32_MAX, diLevelMax; // the HDMI audio queue at a push
 #endif
 
-static void __noinline __not_in_flash_func(pushAudio)(const int16_t *buf, int n)
+#if FRENS_HDMI
+// What the HDMI audio queue had no room for yet, of the last frame's sound.
+static const int16_t *hdmiRest = nullptr;
+static int hdmiRestN = 0;
+
+// Gives the queue what it has room for. Called all through a frame.
+static void __noinline __not_in_flash_func(pumpSound)()
+{
+    const bool mute = !settings.flags.audioEnabled;
+    while (hdmiRestN > 0 && hstx_di_queue_get_level() < HDMI_FULL)
+        for (int i = 0; i < 4 && hdmiRestN > 0; i++, hdmiRestN--, hdmiRest += 2)
+        {
+            const int16_t l = mute ? 0 : hdmiRest[0], r = mute ? 0 : hdmiRest[1];
+#if ENABLE_VU_METER
+            if (settings.flags.enableVUMeter)
+                addSampleToVUMeter((int16_t)((l + r) / 2));
+#endif
+            hstx_push_audio_sample(applyGain(l, DVI_AUDIO_GAIN_Q8), applyGain(r, DVI_AUDIO_GAIN_Q8));
+        }
+}
+#else
+static inline void pumpSound() {}
+#endif
+
+// keep: buf stays as it is until the next call, so that a part of it can be
+// pushed later
+static void __noinline __not_in_flash_func(pushAudio)(const int16_t *buf, int n, bool keep)
 {
     const bool mute = !settings.flags.audioEnabled;
 #if S18_FRAME_STATS
@@ -960,6 +1363,25 @@ static void __noinline __not_in_flash_func(pushAudio)(const int16_t *buf, int n)
         if (lvl > diLevelMax)
             diLevelMax = lvl;
 #endif
+#if FRENS_HDMI
+        pumpSound(); // the last frame's, if any is left
+        // Still no room: what is left goes to the PWM audio jack at least (a
+        // DVI display takes no sound, and the queue stays full).
+        for (; hdmiRestN > 0; hdmiRestN--, hdmiRest += 2)
+            hstx_push_audio_sample(mute ? 0 : applyGain(hdmiRest[0], DVI_AUDIO_GAIN_Q8),
+                                   mute ? 0 : applyGain(hdmiRest[1], DVI_AUDIO_GAIN_Q8));
+        if (keep)
+        {
+            if (hstx_di_queue_get_level() == 0) // at the start, or after a hold-up
+                for (int i = 0; i < HDMI_CUSHION; i++)
+                    hstx_push_audio_sample(0, 0);
+            hdmiRest = buf;
+            hdmiRestN = n;
+            pumpSound();
+            return;
+        }
+#endif
+        (void)keep;
         if (hstx_di_queue_get_level() == 0)
         {
             for (int i = 0; i < HSTX_CUSHION; i++)
@@ -1017,12 +1439,15 @@ static void __noinline __not_in_flash_func(pushAudio)(const int16_t *buf, int n)
 // slot and raises `posted`; core1 makes the sound of each frame posted and
 // raises `done`; core0 pushes the sound of the frames done and raises
 // `pushed`. core0 posts frame k at the end of its own work on it (about 10 ms
-// into the frame) and pushes frame k-1 at the start of frame k+2: core1 has
-// nearly two frames for each frame, while it also serves the display's
-// interrupts, so core0 never has to wait for it. A slot is only written by
-// core1 between its post and its sound being done, and by core0 otherwise.
+// into the frame) and pushes frame k-1 at the start of frame k+2 (SOUND_AHEAD
+// frames posted): core1 has nearly two frames for each frame, while it also
+// serves the display's interrupts, so core0 never has to wait for it. A slot
+// is only written by core1 between its post and its sound being done, and by
+// core0 otherwise. One slot more than that: the sound pushed last is still
+// read until the next push (pumpSound()).
 // ---------------------------------------------------------------------------
-#define SOUND_SLOTS 3
+#define SOUND_AHEAD 3
+#define SOUND_SLOTS (SOUND_AHEAD + 1)
 static bool soundOnCore1 = false;
 // the slots' events and sound in PSRAM, as pico-namcos1 (core1 reads a
 // frame's events and writes its sound once)
@@ -1058,7 +1483,14 @@ static void __not_in_flash_func(soundTask)()
     // shared XIP cache
     memset(core1Audio[slot], 0, AUDIO_FRAME_BYTES);
 #else
+#if S18_FRAME_STATS
+    const uint32_t s0 = time_us_32();
+#endif
     s18_sound_frame(core1Frame[slot], core1Events[slot], core1Nevents[slot], core1Audio[slot], SAMPLES_PER_FRAME);
+#if S18_FRAME_STATS
+    if (time_us_32() - s0 > soundMaxUs)
+        soundMaxUs = time_us_32() - s0;
+#endif
 #endif
     __dmb();
     soundDone = done + 1;
@@ -1092,15 +1524,21 @@ static void waitSound()
         return;
     waitSoundDone(soundPosted);
     soundPushed = soundPosted;
+#if FRENS_HDMI
+    hdmiRestN = 0;
+#endif
 }
 
 static void __not_in_flash_func(postSound)(uint32_t frame, const s18_event_t *events, int n)
 {
-    if (soundPosted - soundPushed >= SOUND_SLOTS)
+    if (soundPosted - soundPushed >= SOUND_AHEAD)
     {
         // the slot is still taken (not pushed yet): drop that frame's sound
         waitSoundDone(soundPushed + 1);
         soundPushed++;
+#if FRENS_HDMI
+        hdmiRestN = 0; // it may have been in this slot
+#endif
     }
     const int slot = soundPosted % SOUND_SLOTS;
     s18_event_t *dst = core1Events[slot];
@@ -1116,9 +1554,15 @@ static void __not_in_flash_func(postSound)(uint32_t frame, const s18_event_t *ev
 // last, or nothing when there is none yet.
 static const int16_t *__not_in_flash_func(core1SoundToPush)()
 {
-    if (soundPosted - soundPushed < SOUND_SLOTS)
+    if (soundPosted - soundPushed < SOUND_AHEAD)
         return nullptr;
+#if S18_FRAME_STATS
+    const uint32_t w0 = time_us_32();
+#endif
     waitSoundDone(soundPushed + 1);
+#if S18_FRAME_STATS
+    round_.pushWait = time_us_32() - w0;
+#endif
     if (!soundOnCore1)
         return nullptr;
     const int16_t *audio = core1Audio[soundPushed % SOUND_SLOTS];
@@ -1148,12 +1592,12 @@ static void __not_in_flash_func(pushFrameSound)()
     {
         const int16_t *audio = core1SoundToPush();
         if (audio)
-            pushAudio(audio, SAMPLES_PER_FRAME);
+            pushAudio(audio, SAMPLES_PER_FRAME, true);
         return;
     }
     if (audioPending)
     {
-        pushAudio(audioBuf, SAMPLES_PER_FRAME);
+        pushAudio(audioBuf, SAMPLES_PER_FRAME, false); // the next frame's is made in the same place
         audioPending = false;
     }
 }
@@ -1171,7 +1615,6 @@ static void __not_in_flash_func(pushFrameSound)()
 // are about a band ahead of the display. The borders above and below the
 // picture are painted only when they need it.
 // ---------------------------------------------------------------------------
-static bool bordersValid = false;
 static bool fpsShown = false;
 static bool skipDraw = false; // the last frame ran late: this one is not drawn
 
@@ -1213,7 +1656,9 @@ static struct
     uint32_t frames, emu_sum, emu_max, draw_sum, draw_max;
     uint32_t idle_sum, idle_min, late, skipped; // paceFrame(): the wait for the display
     uint32_t behind;                           // of the late frames: in the right display frame, too late to draw
-    uint32_t torn;                             // bands finished after the display had passed them
+    uint32_t torn;                             // bands the display came by while they were drawn
+    uint32_t after;                            // pictures drawn behind the display
+    uint32_t late_max;                         // the latest start of a frame after its display frame's
     uint32_t run_max, post_max, begin_max, push_max; // the parts' longest, us
     uint32_t m68k_max, mcu_max, slow_max;            // of run_max's parts in one frame, us
     uint32_t max_insns, max_spins, med_insns;        // the 68000's instructions and spins skipped in its longest frame
@@ -1257,6 +1702,8 @@ static void statsAdd(uint32_t emu, uint32_t draw)
         stats.emu_max = emu;
     if (draw > stats.draw_max)
         stats.draw_max = draw;
+    if (stats.frames == 20) // the hold-up of the last printout is over: from here on gaps are the game's
+        stats.underruns0 = hstx_di_queue_get_underrun_count();
     if (++stats.frames == 300)
     {
         const uint64_t us = Frens::time_us() - stats.t0;
@@ -1279,10 +1726,10 @@ static void statsAdd(uint32_t emu, uint32_t draw)
                (unsigned long)stats.push_max, (unsigned long)stats.max_insns, (unsigned long)stats.max_spins,
                (unsigned long)stats.med_insns);
         printf("  idle us: avg %lu min %lu, late frames %lu (%lu of them less than a frame), frames not drawn %lu, "
-               "bands torn %lu\n",
+               "bands torn %lu, pictures behind the display %lu, latest start %lu us\n",
                (unsigned long)(stats.idle_sum / stats.frames), (unsigned long)stats.idle_min,
                (unsigned long)stats.late, (unsigned long)stats.behind, (unsigned long)stats.skipped,
-               (unsigned long)stats.torn);
+               (unsigned long)stats.torn, (unsigned long)stats.after, (unsigned long)stats.late_max);
         printf("  parts us: 68000+8751 %lu (8751 %lu), sound board %lu (YM3438s %lu, RF5C68 %lu, Z80 %lu, YM writes %lu, "
                "mix %lu), draw %lu (tilemaps %lu: fg %lu bg %lu text %lu; sprites %lu; VDP %lu)\n",
                (unsigned long)(s18_prof[0] / mhz / stats.frames), (unsigned long)(s18_prof[7] / mhz / stats.frames),
@@ -1304,6 +1751,16 @@ static void statsAdd(uint32_t emu, uint32_t draw)
                      (unsigned long)(p / 10), (unsigned long)(p % 10), (unsigned long)(i / 10),
                      (unsigned long)(i % 10), (unsigned long)(so / 10), (unsigned long)(so % 10));
         }
+        printf("  longest round: %lu us at frame %lu: wait for the sound %lu, 68000+8751 %lu, sound hand-off %lu, sprite "
+               "set-up %lu, draw %lu (sound push %lu, of it waiting %lu; guard %lu); %lu rounds over a display frame; "
+               "guard %lu us a frame; core1's longest sound %lu us\n",
+               (unsigned long)worstRound.total, (unsigned long)worstRound.frame, (unsigned long)worstRound.wait,
+               (unsigned long)worstRound.run, (unsigned long)worstRound.post, (unsigned long)worstRound.begin,
+               (unsigned long)worstRound.draw, (unsigned long)worstRound.push, (unsigned long)worstRound.pushWait,
+               (unsigned long)worstRound.guard, (unsigned long)over, (unsigned long)(guardSum / stats.frames),
+               (unsigned long)soundMaxUs);
+        memset(&worstRound, 0, sizeof(worstRound));
+        over = guardSum = soundMaxUs = 0;
         memset(s18_prof, 0, sizeof(s18_prof));
         const s18_stats_t *st = s18_stats();
         printf("  machine: pc %06lx/%04lx, sprites %lu, latch writes %lu, sound events max %lu, spins %lu/%lu, "
@@ -1313,9 +1770,9 @@ static void statsAdd(uint32_t emu, uint32_t draw)
                (unsigned long)st->z80_spins,
                (unsigned long)(audioN ? (uint32_t)__builtin_sqrt((double)audioSq / audioN) : 0));
         // The HDMI audio: packets the display wanted when the queue was empty
-        // (heard as a gap), counted over the window (the printout itself
-        // holds core0 for about two frames, which the display then misses;
-        // see statsWindowStart), and the queue's level at a push
+        // (heard as a gap), counted over the window but for its start (the
+        // printout itself holds core0 for about two frames, which the display
+        // then misses), and the queue's level at a push
         printf("  hdmi audio: %lu underruns, queue at a push min %lu max %lu\n",
                (unsigned long)(underrunsEnd - stats.underruns0), (unsigned long)diLevelMin,
                (unsigned long)diLevelMax);
@@ -1325,6 +1782,7 @@ static void statsAdd(uint32_t emu, uint32_t draw)
         audioN = 0;
         paceFrame(true); // the printout took ~30 ms: not the game's lateness
         statsWindowStart();
+        roundStart = 0; // nor the longest round
     }
 }
 #endif
@@ -1333,37 +1791,97 @@ static uint32_t lastDrawUs = 0;
 
 // Where the display is. The frame counter advances at the start of the
 // vertical sync (480p: line 10 of 525); the picture's row y is sent
-// 2 + 33 + 2 * (PIC_Y + y) lines later. A frame that had to wait for the
-// counter knows that moment exactly (frameStartUs); the frames after it are
-// DISPLAY_FRAME_US apart (59.94 Hz, as measured on the Fruit Jam).
-#define DISPLAY_FRAME_US 16683u
+// 2 + 33 + 2 * (PIC_Y + y) lines later, and read from the canvas a line before
+// that. A frame that had to wait for the counter knows that moment exactly
+// (frameStartUs); the frames after it are DISPLAY_FRAME_US apart (800 x 525
+// pixels at 25.2 MHz: 60 Hz).
+#define DISPLAY_FRAME_US 16667u
 #define DISPLAY_LINE_NS ((DISPLAY_FRAME_US * 1000u) / 525u)
 static inline uint32_t rowSentUs(int y) // after the frame's start
 {
     return ((uint32_t)(2 + 33 + 2 * (PIC_Y + y)) * DISPLAY_LINE_NS) / 1000u;
 }
 static uint32_t frameStartUs = 0; // the start of the display frame being drawn
-// The latest a picture may start drawing after its display frame began: the
-// first band (the slowest ~1 ms) must be done before row 0 is sent.
-#define DRAW_START_LIMIT_US 500u
 
-// The rows above and below the picture.
+// When a picture is drawn. The canvas is also what the display sends, and a
+// band of rows takes a while, layer by layer: if the display comes by in the
+// meantime, its rows show half drawn, as dark lines. So the bands are drawn
+// either all ahead of the display, from the start of its frame, or, when that
+// would fail at one of them, all behind it: then each waits until the display
+// has sent it, and the picture is seen in the next display frame, whole.
+// Behind the display a picture may also start late, which leaves time for
+// slow ones: up to DRAW_LATE_MAX_US, the sound that comes late with it being
+// covered by the audio cushions. Beyond that a picture is left out.
+//
+// This goes for the picture as it is (S18_VIEW_RASTER). The bands of a turned
+// one cross the display's way in any case: they are drawn aside, and only
+// when to start matters. The LCD back-end reads the canvas at moments of its
+// own: there a picture starts with its frame or is left out.
+#if FRENS_LCD
+#define DRAW_LATE_MAX_US 500u
+#else
+#define DRAW_LATE_MAX_US 9000u
+#endif
+#define DRAW_BANDS (S18_H / DRAW_BAND)
+static uint32_t bandUs[DRAW_BANDS]; // how long the last picture's bands took
+static uint32_t pushUs = 1200;      // and the push of a frame's sound
+static uint32_t drawEndUs = 0;      // when presentFrame() was done
+static uint32_t restUs = 0;         // from there to the next frame's pace: the emulation
+
+static inline uint32_t sinceFrameStart()
+{
+    return time_us_32() - frameStartUs;
+}
+
+// Whether a picture started t us into the display frame stays ahead of it.
+static bool __not_in_flash_func(staysAhead)(uint32_t t)
+{
+    for (int b = 0; b < DRAW_BANDS; b++)
+    {
+        if (b == 2)
+            t += pushUs;
+        if (t + bandUs[b] + bandUs[b] / 4 + 100 > rowSentUs(b * DRAW_BAND))
+            return false;
+        t += bandUs[b];
+    }
+    return true;
+}
+
+// When a picture started t us into the display frame would be done, behind
+// the display (or crossing its way).
+static uint32_t __not_in_flash_func(doneBehind)(uint32_t t, bool raster)
+{
+    t += pushUs;
+    for (int b = 0; b < DRAW_BANDS; b++)
+    {
+        const uint32_t sent = rowSentUs((b + 1) * DRAW_BAND);
+        if (raster && t < sent)
+            t = sent;
+        t += bandUs[b];
+    }
+    return t;
+}
+
+// The picture on the canvas (see presentFrame).
+static int picX = 0, picY = PIC_Y, picW = S18_W, picH = S18_H;
+
+// The canvas around the picture.
 static void paintBorders()
 {
-    const uint16_t black = rgb(0, 0, 0);
-    for (int y = 0; y < SCREENHEIGHT; y++)
+    for (int y = 0; y < fbHeight; y++)
     {
-        if (y >= PIC_Y && y < PIC_Y + S18_H)
-            continue;
         uint16_t *dst = fbLine(y);
-        for (int x = 0; x < SCREENWIDTH; x++)
-            dst[x] = black;
+        const bool in = y >= picY && y < picY + picH;
+        for (int x = 0; x < fbWidth; x++)
+            if (!in || x < picX || x >= picX + picW)
+                dst[x] = 0;
     }
 }
 
 // The frame rate and the HSTX auto-resyncs since boot, in the border above
 // the picture (one row of text): "60 R0" ("R" and a digit, "R+" from 10 on;
-// the serial log gives the exact total with each resync).
+// the serial log gives the exact total with each resync). On the tall canvas,
+// which has none, over the picture.
 static void drawFps()
 {
     char s[3] = {(char)('0' + (fps / 10) % 10), (char)('0' + fps % 10), 0};
@@ -1389,45 +1907,102 @@ static void __noinline __not_in_flash_func(presentFrame)()
     const uint64_t t0 = Frens::time_us();
     const bool showFps = settings.flags.displayFrameRate;
 
+    const s18_view_t view = currentView();
+    const bool upright = view == S18_VIEW_UPRIGHT;
+    if (setTallCanvas(upright))
+        bordersValid = false;
+    picW = upright ? S18_H : S18_W;
+    picH = upright ? S18_W : S18_H;
+    picX = (fbWidth - picW) / 2;
+    picY = (fbHeight - picH) / 2;
     if (!bordersValid || (fpsShown && !showFps))
     {
         paintBorders();
         bordersValid = true;
         skipDraw = false;
+        s18_guard_reset(); // the canvas does not hold the game's last picture
     }
     fpsShown = showFps;
 
     if (!skipDraw)
     {
-        // In bands of rows, each complete (layers and sprites) before the
-        // display, which started scanning the picture at the pace, reaches
-        // it. After the second band: an earlier frame's sound.
+        // In bands of rows, ahead of the display or behind it (see "When a
+        // picture is drawn"). An earlier frame's sound goes first, or ahead
+        // of the display after the second band. (An upright picture's bands
+        // are columns of it, which the display crosses: what moves can show
+        // a slanted edge there, a frame's movement wide.)
+        const bool guard = s18_guard_on();
+        const bool aside = FRENS_LCD || view != S18_VIEW_RASTER || (guard && s18_guard_soft());
+        uint16_t *const pic = fbLine(picY) + picX;
+        const bool raster = !FRENS_LCD && view == S18_VIEW_RASTER;
+        bool behind = raster && !staysAhead(sinceFrameStart());
+        const int pushAt = behind ? 0 : 2 * DRAW_BAND;
         for (int y = 0; y < S18_H; y += DRAW_BAND)
         {
-#if FRENS_LCD
-            s18_render_rows(bandBuf, S18_W, y, y + DRAW_BAND);
-            for (int i = 0; i < DRAW_BAND; i++)
-                memcpy(fbLine(PIC_Y + y + i), bandBuf + i * S18_W, S18_W * sizeof(uint16_t));
-#else
-            s18_render_rows(fbLine(PIC_Y + y), SCREENWIDTH, y, y + DRAW_BAND);
-#endif
-#if S18_FRAME_STATS
-            if (time_us_32() - frameStartUs > rowSentUs(y))
-                stats.torn++;
-#endif
-            if (y == DRAW_BAND)
+            if (y == pushAt)
             {
-#if S18_FRAME_STATS
                 const uint32_t p0 = time_us_32();
                 pushFrameSound();
-                const uint32_t pt = time_us_32() - p0;
-                if (pt > stats.push_max)
-                    stats.push_max = pt;
-#else
-                pushFrameSound();
+                pushUs = time_us_32() - p0;
+#if S18_FRAME_STATS
+                round_.push = pushUs;
+                if (pushUs > stats.push_max)
+                    stats.push_max = pushUs;
 #endif
             }
+            else
+            {
+                pumpSound();
+            }
+            uint32_t &took = bandUs[y / DRAW_BAND];
+            if (raster)
+            {
+                // slower than the last picture: from here on behind as well
+                if (!behind && sinceFrameStart() + took + 100 > rowSentUs(y))
+                    behind = true;
+                while (behind && sinceFrameStart() < rowSentUs(y + DRAW_BAND))
+                    tight_loop_contents();
+            }
+            const uint32_t b0 = sinceFrameStart();
+            if (aside)
+            {
+                for (int b = y; b < y + DRAW_BAND; b += S18_BAND)
+                {
+                    s18_render_rows(bandBuf, S18_W, b, b + S18_BAND);
+#if S18_FRAME_STATS
+                    const uint32_t g0 = time_us_32();
+#endif
+                    s18_show_band(pic, fbWidth, view, bandBuf, b, guard);
+#if S18_FRAME_STATS
+                    round_.guard += time_us_32() - g0;
+#endif
+                }
+            }
+            else
+            {
+                s18_render_rows(pic + y * fbWidth, fbWidth, y, y + DRAW_BAND);
+#if S18_FRAME_STATS
+                const uint32_t g0 = time_us_32();
+#endif
+                for (int b = y; guard && b < y + DRAW_BAND; b += S18_BAND)
+                    s18_guard_look(pic + b * fbWidth, fbWidth, b);
+#if S18_FRAME_STATS
+                round_.guard += time_us_32() - g0;
+#endif
+            }
+            const uint32_t b1 = sinceFrameStart();
+            took = b1 - b0;
+#if S18_FRAME_STATS
+            // the display came by: in this frame or in the next
+            const uint32_t from = rowSentUs(y), to = rowSentUs(y + DRAW_BAND);
+            if (raster && ((b0 < to && b1 > from) || b1 > DISPLAY_FRAME_US + from))
+                stats.torn++;
+#endif
         }
+#if S18_FRAME_STATS
+        if (behind)
+            stats.after++;
+#endif
     }
     else
     {
@@ -1439,6 +2014,11 @@ static void __noinline __not_in_flash_func(presentFrame)()
     if (showFps)
         drawFps();
     lastDrawUs = (uint32_t)(Frens::time_us() - t0);
+    drawEndUs = time_us_32();
+#if S18_FRAME_STATS
+    round_.draw = lastDrawUs;
+    guardSum += round_.guard;
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -1554,9 +2134,10 @@ static void wiipadPoll()
 // ---------------------------------------------------------------------------
 // Frame pacing: one game frame per displayed frame, from the display's frame
 // counter (see pico-galagino's main.cpp). A frame that overruns a displayed
-// frame is caught up by starting the next one at once, so no sound is lost,
-// and the next picture is not drawn, which gives the time back; one more than
-// a frame behind, the missed frames are dropped.
+// frame is caught up by starting the next one at once, so no sound is lost.
+// Its picture is drawn late if there is time for it (see "When a picture is
+// drawn") and left out otherwise, which gives the time back. One more than a
+// frame behind, the missed frames are dropped.
 // ---------------------------------------------------------------------------
 static inline uint32_t displayFrameCounter()
 {
@@ -1575,6 +2156,8 @@ static void paceFrame(bool init)
         synced = false;
         return;
     }
+    pumpSound();
+    restUs = time_us_32() - drawEndUs;
     target++;
     const int32_t lag = (int32_t)(displayFrameCounter() - target);
 #if S18_FRAME_STATS
@@ -1601,18 +2184,22 @@ static void paceFrame(bool init)
     }
     else
     {
-        // The display frame this one was meant for has begun. Drawn now,
-        // the picture would be overwritten while the display sends it (torn
-        // lines), unless it began only just now.
+        // The display frame this one was meant for has begun.
         frameStartUs = syncUs + (target - syncCount) * DISPLAY_FRAME_US;
-        if (!synced || time_us_32() - frameStartUs > DRAW_START_LIMIT_US)
-        {
-            skipDraw = true;
-#if S18_FRAME_STATS
-            stats.late++;
-            stats.behind++;
+        const uint32_t late = sinceFrameStart();
+#if FRENS_LCD
+        skipDraw = !synced || late > DRAW_LATE_MAX_US;
+#else
+        const bool raster = currentView() == S18_VIEW_RASTER;
+        skipDraw = !synced || (!(raster && staysAhead(late)) &&
+                               doneBehind(late, raster) + restUs > DISPLAY_FRAME_US + DRAW_LATE_MAX_US);
 #endif
-        }
+#if S18_FRAME_STATS
+        stats.late++;
+        stats.behind++;
+        if (late > stats.late_max)
+            stats.late_max = late;
+#endif
     }
 #if S18_FRAME_STATS
     const uint32_t idle = (uint32_t)(Frens::time_us() - w0);
@@ -1625,9 +2212,51 @@ static void paceFrame(bool init)
 // ---------------------------------------------------------------------------
 // Once per frame
 // ---------------------------------------------------------------------------
+#if S18_TOUR
+static int tourSet = S18_SET_ASTORM - 1;
+
+static void tourNext()
+{
+    do
+        tourSet = (tourSet + 1) % S18_SET_COUNT;
+    while (available[tourSet] < 0);
+    waitSound();
+    audioPending = false;
+    printf("Tour: %s\n", s18_sets[tourSet].title);
+    startSet(tourSet);
+    bordersValid = false;
+    paceFrame(true);
+    statsWindowStart();
+}
+#endif
+
 static void processPerFrame()
 {
+#if S18_FRAME_STATS
+    if (state == State::Game && roundStart)
+    {
+        round_.total = time_us_32() - roundStart;
+        round_.frame = gameFrame;
+        if (round_.total > DISPLAY_FRAME_US)
+            over++;
+        if (round_.total > worstRound.total)
+            worstRound = round_;
+    }
+    memset(&round_, 0, sizeof(round_));
+#endif
     paceFrame(false);
+#if S18_FRAME_STATS
+    roundStart = time_us_32();
+#endif
+#if S18_TOUR
+    if (navailable > 0 && (state != State::Game || gameFrame >= TOUR_FRAMES))
+    {
+        tourNext();
+        roundStart = 0;
+        return;
+    }
+    tourSet = running;
+#endif
 
     presentFrame(); // and, after its second band, the sound of an earlier frame
     if (state == State::Chooser)
@@ -1672,6 +2301,7 @@ static void processPerFrame()
         audioPending = false;
         g_settings_visibility =
             (state == State::Game && navailable > 1) ? g_settings_visibility_tm_quit : g_settings_visibility_tm;
+        setTallCanvas(false); // the settings menu draws on the 320x240 canvas
         int rval = showSettingsMenu(true);
 
         // menu.cpp saves only down the SAVE path; `settings` only ever holds
@@ -1691,13 +2321,13 @@ static void processPerFrame()
         }
         if (state == State::Game)
         {
-            const bool newDips = dipsChanged;
-            dipsChanged = false;
+            const bool newDips = dipsChanged, resetDips = dipsReset;
+            dipsChanged = dipsReset = false;
             if (newDips)
                 s18_set_dips(dipPorts);
             if (rval == 3 && navailable > 1) // Quit game: back to the set menu
                 enterChooser();
-            else if (rval == 5 || newDips) // Reset Game, or the DIP switches changed
+            else if (rval == 5 || resetDips) // Reset Game, or a DIP switch changed
             {
                 s18_reset();
                 s18_sound_reset();
@@ -1734,23 +2364,27 @@ static void processPerFrame()
         // normally waited for it already).
         if (soundOnCore1)
             waitSoundDone(soundPosted - (S18_REPLY_DELAY - 1));
+#if S18_FRAME_STATS
+        round_.wait = (uint32_t)(Frens::time_us() - t0);
+        gameFrame++;
+#endif
 #if S18_AUTOPLAY
-        // stats builds only: the host harness's --coin 2600 --start 2700
-        // --play 2800, from the game's start, to measure play on the board
-        // with no one at the controls
-        static uint32_t autoFrame = 0;
+        // stats builds only: as the host harness's --coin 2600 --start 2700
+        // --play 2800 (--coin 3900 ... in a tour), from the game's start, to
+        // measure play on the board with no one at the controls
+        const uint32_t coin = S18_TOUR ? TOUR_ATTRACT : 2600;
         uint32_t ain = in;
         {
-            const uint32_t f = autoFrame++;
-            if (f >= 2600 && f < 2606)
+            const uint32_t f = gameFrame - 1;
+            if (f >= coin && f < coin + 6)
                 ain |= S18_IN_COIN1;
-            if (f >= 2700 && f < 2706)
+            if (f >= coin + 100 && f < coin + 106)
                 ain |= S18_IN_START1;
-            if (f >= 2800)
+            if (f >= coin + 200)
             {
                 static const uint32_t dirs[8] = {S18_IN_RIGHT, S18_IN_RIGHT, S18_IN_RIGHT | S18_IN_UP, S18_IN_RIGHT,
                                                  S18_IN_LEFT,  S18_IN_DOWN,  S18_IN_RIGHT,            S18_IN_UP};
-                const uint32_t q = f - 2800;
+                const uint32_t q = f - (coin + 200);
                 if ((q & 7) < 3)
                     ain |= S18_IN_B1;
                 if ((q % 90) < 6)
@@ -1790,6 +2424,9 @@ static void processPerFrame()
 #if S18_FRAME_STATS
         {
             const uint32_t tc = time_us_32(), run = ta - (uint32_t)t0, post = tb - ta, begin = tc - tb;
+            round_.run = run - round_.wait;
+            round_.post = post;
+            round_.begin = begin;
             if (run > stats.run_max)
                 stats.run_max = run;
             if (post > stats.post_max)
@@ -1929,8 +2566,14 @@ int main()
         printf("No memory for the board\n");
     arenaKept = arenaUsed;
     printf("SRAM arena: %lu of %lu bytes kept\n", (unsigned long)arenaKept, (unsigned long)sizeof(arena));
+    openFlashPart();
     probeSets();
-    enterSets();
+    // started again after copying a set's data into flash: that set at once
+    const int restartSet = takeRestartStart();
+    if (restartSet >= 0 && available[restartSet] >= 0)
+        startSet(restartSet);
+    else
+        enterSets();
 
     paceFrame(true);
     lastFrameUs = Frens::time_us();

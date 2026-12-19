@@ -3,11 +3,11 @@
 # ROM sets with the host harness:
 #
 #   hosttest/build.sh
-#   tools/screenshots.sh <romroot>      # the folder with MWALK
+#   tools/screenshots.sh <romroot>      # the folder with MWALK, SHDANCER, ...
 #
-# The title screen and the attract mode's rounds, and Dance Magic in a game
-# played with scripted input (a coin, start, button 2 held at frame 1400).
-# The 320x224 picture, cut from the canvas, doubled to 640x448.
+# From each game's attract mode, or from a game played with scripted input (a
+# coin, start, and a button held). The 320x224 picture (upright 224x320 for
+# the vertical games) is cut from the canvas and doubled.
 #
 # From pico-system16's tools/screenshots.sh.
 set -euo pipefail
@@ -16,16 +16,12 @@ ROMROOT=${1:?usage: tools/screenshots.sh <romroot>}
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 mkdir -p docs/screenshots
-run() { # <dir> <frame> [harness options]: that frame into $OUT/<dir>
-  local dir=$1 frame=$2
-  shift 2
-  ./hosttest/s18_host "$ROMROOT" mwalk "$((frame + 1))" "$frame" "$OUT/$dir" "$@" > /dev/null 2>&1
-}
-for f in 1620 2460 5400 8460 11080; do run attract $f; done
-run play 1448 --coin 600 --start 660 --hold 20 1400 1412
-shot() { # <game> <frame> <name>
+shot() { # <name> <set> <frame> [harness options]: that frame as docs/screenshots/<name>.png
+  local name=$1 set=$2 frame=$3
+  shift 3
+  ./hosttest/s18_host "$ROMROOT" "$set" "$((frame + 1))" "$frame" "$OUT/$name" "$@" > /dev/null 2>&1
   local f
-  f=$(printf '%s/%s/frame_%05d' "$OUT" "$1" "$2")
+  f=$(printf '%s/%s/frame_%05d' "$OUT" "$name" "$frame")
   python3 - "$f.ppm" <<'PY'
 import sys
 p = sys.argv[1]
@@ -33,16 +29,25 @@ d = open(p, 'rb').read()
 parts = d.split(b'\n', 3)
 w, h = map(int, parts[1].split())
 px = parts[3][:w * h * 3]
-top = (h - 224) // 2
-open(p, 'wb').write(b'P6\n%d 224\n255\n' % w + px[top * w * 3:(top + 224) * w * 3])
+x0, y0 = (0, (h - 224) // 2) if w > h else ((w - 224) // 2, 0)
+rows = [px[(y * w + x0) * 3:((y + 1) * w - x0) * 3] for y in range(y0, h - y0)]
+open(p, 'wb').write(b'P6\n%d %d\n255\n' % (w - 2 * x0, h - 2 * y0) + b''.join(rows))
 PY
   python3 hosttest/ppm2png.py --x2 "$f.ppm" > /dev/null
-  mv "$f.png" "docs/screenshots/$3.png"
+  mv "$f.png" "docs/screenshots/$name.png"
 }
-shot attract 1620 mwalk-title
-shot attract 2460 mwalk-cavern
-shot attract 5400 mwalk-amusement
-shot attract 8460 mwalk-street
-shot attract 11080 mwalk-hostage
-shot play 1448 mwalk-dance
+shot mwalk-cavern mwalk 2460 &
+shot mwalk-dance mwalk 1448 --coin 600 --start 660 --hold 20 1400 1412 &
+shot shdancer-airport shdancer 1800 &
+shot astorm-ship astorm 2280 --coin 600 --start 700 --hold 40 2240 2248 &
+shot astorm-shop astorm 6600 &
+shot bloxeed-versus bloxeed 4500 &
+wait
+shot cltchitr-bat cltchitr 1800 &
+shot ddcrew-carousel ddcrew 2400 &
+shot desertbr-tank desertbr 4200 --upright &
+shot hamaway-missiles hamaway 2336 --upright --coin 600 --start 700 --hold 10 2300 2308 &
+shot lghost-street lghost 2700 &
+shot wwallyj-carpets wwallyj 3600 &
+wait
 ls -l docs/screenshots

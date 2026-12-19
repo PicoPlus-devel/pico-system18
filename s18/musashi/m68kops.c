@@ -174,7 +174,7 @@ static void m68k_op_abcd_8_mm(void)
 }
 
 
-static void m68k_op_add_8_er_d(void)
+static void S18_M68K_HOT(m68k_op_add_8_er_d)(void)
 {
 	uint* r_dst = &DX;
 	uint src = MASK_OUT_ABOVE_8(DY);
@@ -430,7 +430,7 @@ static void m68k_op_add_16_er_ai(void)
 }
 
 
-static void m68k_op_add_16_er_pi(void)
+static void S18_M68K_HOT(m68k_op_add_16_er_pi)(void)
 {
 	uint* r_dst = &DX;
 	uint src = OPER_AY_PI_16();
@@ -558,7 +558,7 @@ static void m68k_op_add_16_er_pcix(void)
 }
 
 
-static void m68k_op_add_16_er_i(void)
+static void S18_M68K_HOT(m68k_op_add_16_er_i)(void)
 {
 	uint* r_dst = &DX;
 	uint src = OPER_I_16();
@@ -750,7 +750,7 @@ static void m68k_op_add_32_er_pcix(void)
 }
 
 
-static void m68k_op_add_32_er_i(void)
+static void S18_M68K_HOT(m68k_op_add_32_er_i)(void)
 {
 	uint* r_dst = &DX;
 	uint src = OPER_I_32();
@@ -1070,7 +1070,7 @@ static void m68k_op_add_32_re_pd(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_add_32_re_di)(void)
+static void m68k_op_add_32_re_di(void)
 {
 	uint ea = EA_AY_DI_32();
 	uint src = DX;
@@ -1240,7 +1240,7 @@ static void S18_M68K_HOT(m68k_op_adda_16_i)(void)
 }
 
 
-static void m68k_op_adda_32_d(void)
+static void S18_M68K_HOT(m68k_op_adda_32_d)(void)
 {
 	uint* r_dst = &AX;
 
@@ -1248,7 +1248,7 @@ static void m68k_op_adda_32_d(void)
 }
 
 
-static void m68k_op_adda_32_a(void)
+static void S18_M68K_HOT(m68k_op_adda_32_a)(void)
 {
 	uint* r_dst = &AX;
 
@@ -1762,7 +1762,7 @@ static void m68k_op_addi_32_al(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_addq_8_d)(void)
+static void m68k_op_addq_8_d(void)
 {
 	uint* r_dst = &DY;
 	uint src = (((REG_IR >> 9) - 1) & 7) + 1;
@@ -2026,7 +2026,7 @@ static void m68k_op_addq_16_ix(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_addq_16_aw)(void)
+static void m68k_op_addq_16_aw(void)
 {
 	uint src = (((REG_IR >> 9) - 1) & 7) + 1;
 	uint ea = EA_AW_16();
@@ -2493,7 +2493,7 @@ static void m68k_op_and_8_er_i(void)
 }
 
 
-static void m68k_op_and_16_er_d(void)
+static void S18_M68K_HOT(m68k_op_and_16_er_d)(void)
 {
 	FLAG_Z = MASK_OUT_ABOVE_16(DX &= (DY | 0xffff0000));
 
@@ -3451,7 +3451,7 @@ static void m68k_op_asr_8_s(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_asr_16_s)(void)
+static void m68k_op_asr_16_s(void)
 {
 	uint* r_dst = &DY;
 	uint shift = (((REG_IR >> 9) - 1) & 7) + 1;
@@ -4186,7 +4186,7 @@ static void S18_M68K_HOT(m68k_op_bmi_8)(void)
 }
 
 
-static void m68k_op_bge_8(void)
+static void S18_M68K_HOT(m68k_op_bge_8)(void)
 {
 	if(COND_GE())
 	{
@@ -4279,7 +4279,7 @@ static void S18_M68K_HOT(m68k_op_bcc_16)(void)
 }
 
 
-static void m68k_op_bcs_16(void)
+static void S18_M68K_HOT(m68k_op_bcs_16)(void)
 {
 	if(COND_CS())
 	{
@@ -4384,7 +4384,7 @@ static void S18_M68K_HOT(m68k_op_bmi_16)(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_bge_16)(void)
+static void m68k_op_bge_16(void)
 {
 	if(COND_GE())
 	{
@@ -4414,7 +4414,7 @@ static void m68k_op_blt_16(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_bgt_16)(void)
+static void m68k_op_bgt_16(void)
 {
 	if(COND_GT())
 	{
@@ -5173,7 +5173,7 @@ static void m68k_op_bclr_32_s_d(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_bclr_8_s_ai)(void)
+static void m68k_op_bclr_8_s_ai(void)
 {
 	uint mask = 1 << (OPER_I_8() & 7);
 	uint ea = EA_AY_AI_8();
@@ -5261,7 +5261,7 @@ static void S18_M68K_HOT(m68k_op_bclr_8_s_aw)(void)
 }
 
 
-static void m68k_op_bclr_8_s_al(void)
+static void S18_M68K_HOT(m68k_op_bclr_8_s_al)(void)
 {
 	uint mask = 1 << (OPER_I_8() & 7);
 	uint ea = EA_AL_8();
@@ -7906,7 +7906,7 @@ static void m68k_op_bset_32_s_d(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_bset_8_s_ai)(void)
+static void m68k_op_bset_8_s_ai(void)
 {
 	uint mask = 1 << (OPER_I_8() & 7);
 	uint ea = EA_AY_AI_8();
@@ -7961,7 +7961,7 @@ static void m68k_op_bset_8_s_pd7(void)
 }
 
 
-static void m68k_op_bset_8_s_di(void)
+static void S18_M68K_HOT(m68k_op_bset_8_s_di)(void)
 {
 	uint mask = 1 << (OPER_I_8() & 7);
 	uint ea = EA_AY_DI_8();
@@ -7983,7 +7983,7 @@ static void m68k_op_bset_8_s_ix(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_bset_8_s_aw)(void)
+static void m68k_op_bset_8_s_aw(void)
 {
 	uint mask = 1 << (OPER_I_8() & 7);
 	uint ea = EA_AW_8();
@@ -8043,13 +8043,13 @@ static void m68k_op_bsr_32(void)
 }
 
 
-static void m68k_op_btst_32_r_d(void)
+static void S18_M68K_HOT(m68k_op_btst_32_r_d)(void)
 {
 	FLAG_Z = DY & (1 << (DX & 0x1f));
 }
 
 
-static void m68k_op_btst_8_r_ai(void)
+static void S18_M68K_HOT(m68k_op_btst_8_r_ai)(void)
 {
 	FLAG_Z = OPER_AY_AI_8() & (1 << (DX & 7));
 }
@@ -10126,7 +10126,7 @@ static void m68k_op_clr_8_pd7(void)
 }
 
 
-static void m68k_op_clr_8_di(void)
+static void S18_M68K_HOT(m68k_op_clr_8_di)(void)
 {
 	m68ki_write_8(EA_AY_DI_8(), 0);
 
@@ -10181,7 +10181,7 @@ static void S18_M68K_HOT(m68k_op_clr_16_d)(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_clr_16_ai)(void)
+static void m68k_op_clr_16_ai(void)
 {
 	m68ki_write_16(EA_AY_AI_16(), 0);
 
@@ -10269,7 +10269,7 @@ static void m68k_op_clr_32_d(void)
 }
 
 
-static void m68k_op_clr_32_ai(void)
+static void S18_M68K_HOT(m68k_op_clr_32_ai)(void)
 {
 	m68ki_write_32(EA_AY_AI_32(), 0);
 
@@ -10280,7 +10280,7 @@ static void m68k_op_clr_32_ai(void)
 }
 
 
-static void m68k_op_clr_32_pi(void)
+static void S18_M68K_HOT(m68k_op_clr_32_pi)(void)
 {
 	m68ki_write_32(EA_AY_PI_32(), 0);
 
@@ -10346,7 +10346,7 @@ static void m68k_op_clr_32_al(void)
 }
 
 
-static void m68k_op_cmp_8_d(void)
+static void S18_M68K_HOT(m68k_op_cmp_8_d)(void)
 {
 	uint src = MASK_OUT_ABOVE_8(DY);
 	uint dst = MASK_OUT_ABOVE_8(DX);
@@ -10424,7 +10424,7 @@ static void m68k_op_cmp_8_pd7(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_cmp_8_di)(void)
+static void m68k_op_cmp_8_di(void)
 {
 	uint src = OPER_AY_DI_8();
 	uint dst = MASK_OUT_ABOVE_8(DX);
@@ -10528,7 +10528,7 @@ static void S18_M68K_HOT(m68k_op_cmp_16_d)(void)
 }
 
 
-static void m68k_op_cmp_16_a(void)
+static void S18_M68K_HOT(m68k_op_cmp_16_a)(void)
 {
 	uint src = MASK_OUT_ABOVE_16(AY);
 	uint dst = MASK_OUT_ABOVE_16(DX);
@@ -10619,7 +10619,7 @@ static void m68k_op_cmp_16_aw(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_cmp_16_al)(void)
+static void m68k_op_cmp_16_al(void)
 {
 	uint src = OPER_AL_16();
 	uint dst = MASK_OUT_ABOVE_16(DX);
@@ -11357,7 +11357,7 @@ static void m68k_op_cmpi_16_pd(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_cmpi_16_di)(void)
+static void m68k_op_cmpi_16_di(void)
 {
 	uint src = OPER_I_16();
 	uint dst = OPER_AY_DI_16();
@@ -11383,7 +11383,7 @@ static void m68k_op_cmpi_16_ix(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_cmpi_16_aw)(void)
+static void m68k_op_cmpi_16_aw(void)
 {
 	uint src = OPER_I_16();
 	uint dst = OPER_AW_16();
@@ -11857,7 +11857,7 @@ static void m68k_op_dbcs_16(void)
 }
 
 
-static void m68k_op_dbne_16(void)
+static void S18_M68K_HOT(m68k_op_dbne_16)(void)
 {
 	if(COND_NOT_NE())
 	{
@@ -15269,7 +15269,7 @@ static void m68k_op_eor_8_al(void)
 }
 
 
-static void m68k_op_eor_16_d(void)
+static void S18_M68K_HOT(m68k_op_eor_16_d)(void)
 {
 	uint res = MASK_OUT_ABOVE_16(DY ^= MASK_OUT_ABOVE_16(DX));
 
@@ -15487,7 +15487,7 @@ static void m68k_op_eor_32_al(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_eori_8_d)(void)
+static void m68k_op_eori_8_d(void)
 {
 	uint res = MASK_OUT_ABOVE_8(DY ^= OPER_I_8());
 
@@ -15633,7 +15633,7 @@ static void m68k_op_eori_8_al(void)
 }
 
 
-static void m68k_op_eori_16_d(void)
+static void S18_M68K_HOT(m68k_op_eori_16_d)(void)
 {
 	uint res = MASK_OUT_ABOVE_16(DY ^= OPER_I_16());
 
@@ -15964,7 +15964,7 @@ static void m68k_op_illegal(void)
 }
 
 
-static void m68k_op_jmp_32_ai(void)
+static void S18_M68K_HOT(m68k_op_jmp_32_ai)(void)
 {
 	m68ki_jump(EA_AY_AI_32());
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
@@ -16000,7 +16000,7 @@ static void m68k_op_jmp_32_aw(void)
 }
 
 
-static void m68k_op_jmp_32_al(void)
+static void S18_M68K_HOT(m68k_op_jmp_32_al)(void)
 {
 	m68ki_jump(EA_AL_32());
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
@@ -16072,7 +16072,7 @@ static void S18_M68K_HOT(m68k_op_jsr_32_al)(void)
 }
 
 
-static void m68k_op_jsr_32_pcdi(void)
+static void S18_M68K_HOT(m68k_op_jsr_32_pcdi)(void)
 {
 	uint ea = EA_PCDI_32();
 	m68ki_trace_t0();				   /* auto-disable (see m68kcpu.h) */
@@ -16273,7 +16273,7 @@ static void m68k_op_lsr_8_r(void)
 }
 
 
-static void m68k_op_lsr_16_r(void)
+static void S18_M68K_HOT(m68k_op_lsr_16_r)(void)
 {
 	uint* r_dst = &DY;
 	uint shift = DX & 0x3f;
@@ -16453,7 +16453,7 @@ static void m68k_op_lsr_16_al(void)
 }
 
 
-static void m68k_op_lsl_8_s(void)
+static void S18_M68K_HOT(m68k_op_lsl_8_s)(void)
 {
 	uint* r_dst = &DY;
 	uint shift = (((REG_IR >> 9) - 1) & 7) + 1;
@@ -16854,7 +16854,7 @@ static void S18_M68K_HOT(m68k_op_move_8_d_aw)(void)
 }
 
 
-static void m68k_op_move_8_d_al(void)
+static void S18_M68K_HOT(m68k_op_move_8_d_al)(void)
 {
 	uint res = OPER_AL_8();
 	uint* r_dst = &DX;
@@ -17302,7 +17302,7 @@ static void m68k_op_move_8_pi_ai(void)
 }
 
 
-static void m68k_op_move_8_pi_pi(void)
+static void S18_M68K_HOT(m68k_op_move_8_pi_pi)(void)
 {
 	uint res = OPER_AY_PI_8();
 	uint ea = EA_AX_PI_8();
@@ -17904,7 +17904,7 @@ static void m68k_op_move_8_di_pd7(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_move_8_di_di)(void)
+static void m68k_op_move_8_di_di(void)
 {
 	uint res = OPER_AY_DI_8();
 	uint ea = EA_AX_DI_8();
@@ -18478,7 +18478,7 @@ static void m68k_op_move_8_al_ix(void)
 }
 
 
-static void m68k_op_move_8_al_aw(void)
+static void S18_M68K_HOT(m68k_op_move_8_al_aw)(void)
 {
 	uint res = OPER_AW_8();
 	uint ea = EA_AL_8();
@@ -18562,7 +18562,7 @@ static void S18_M68K_HOT(m68k_op_move_16_d_d)(void)
 }
 
 
-static void m68k_op_move_16_d_a(void)
+static void S18_M68K_HOT(m68k_op_move_16_d_a)(void)
 {
 	uint res = MASK_OUT_ABOVE_16(AY);
 	uint* r_dst = &DX;
@@ -18632,7 +18632,7 @@ static void S18_M68K_HOT(m68k_op_move_16_d_di)(void)
 }
 
 
-static void m68k_op_move_16_d_ix(void)
+static void S18_M68K_HOT(m68k_op_move_16_d_ix)(void)
 {
 	uint res = OPER_AY_IX_16();
 	uint* r_dst = &DX;
@@ -18660,7 +18660,7 @@ static void S18_M68K_HOT(m68k_op_move_16_d_aw)(void)
 }
 
 
-static void m68k_op_move_16_d_al(void)
+static void S18_M68K_HOT(m68k_op_move_16_d_al)(void)
 {
 	uint res = OPER_AL_16();
 	uint* r_dst = &DX;
@@ -18758,7 +18758,7 @@ static void m68k_op_move_16_ai_ai(void)
 }
 
 
-static void m68k_op_move_16_ai_pi(void)
+static void S18_M68K_HOT(m68k_op_move_16_ai_pi)(void)
 {
 	uint res = OPER_AY_PI_16();
 	uint ea = EA_AX_AI_16();
@@ -18870,7 +18870,7 @@ static void m68k_op_move_16_ai_pcix(void)
 }
 
 
-static void m68k_op_move_16_ai_i(void)
+static void S18_M68K_HOT(m68k_op_move_16_ai_i)(void)
 {
 	uint res = OPER_I_16();
 	uint ea = EA_AX_AI_16();
@@ -19234,7 +19234,7 @@ static void S18_M68K_HOT(m68k_op_move_16_di_d)(void)
 }
 
 
-static void m68k_op_move_16_di_a(void)
+static void S18_M68K_HOT(m68k_op_move_16_di_a)(void)
 {
 	uint res = MASK_OUT_ABOVE_16(AY);
 	uint ea = EA_AX_DI_16();
@@ -19374,7 +19374,7 @@ static void m68k_op_move_16_di_pcix(void)
 }
 
 
-static void m68k_op_move_16_di_i(void)
+static void S18_M68K_HOT(m68k_op_move_16_di_i)(void)
 {
 	uint res = OPER_I_16();
 	uint ea = EA_AX_DI_16();
@@ -19556,7 +19556,7 @@ static void m68k_op_move_16_ix_i(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_move_16_aw_d)(void)
+static void m68k_op_move_16_aw_d(void)
 {
 	uint res = MASK_OUT_ABOVE_16(DY);
 	uint ea = EA_AW_16();
@@ -19892,7 +19892,7 @@ static void m68k_op_move_16_al_i(void)
 }
 
 
-static void m68k_op_move_32_d_d(void)
+static void S18_M68K_HOT(m68k_op_move_32_d_d)(void)
 {
 	uint res = DY;
 	uint* r_dst = &DX;
@@ -19906,7 +19906,7 @@ static void m68k_op_move_32_d_d(void)
 }
 
 
-static void m68k_op_move_32_d_a(void)
+static void S18_M68K_HOT(m68k_op_move_32_d_a)(void)
 {
 	uint res = AY;
 	uint* r_dst = &DX;
@@ -19962,7 +19962,7 @@ static void m68k_op_move_32_d_pd(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_move_32_d_di)(void)
+static void m68k_op_move_32_d_di(void)
 {
 	uint res = OPER_AY_DI_32();
 	uint* r_dst = &DX;
@@ -20046,7 +20046,7 @@ static void m68k_op_move_32_d_pcix(void)
 }
 
 
-static void m68k_op_move_32_d_i(void)
+static void S18_M68K_HOT(m68k_op_move_32_d_i)(void)
 {
 	uint res = OPER_I_32();
 	uint* r_dst = &DX;
@@ -20060,7 +20060,7 @@ static void m68k_op_move_32_d_i(void)
 }
 
 
-static void m68k_op_move_32_ai_d(void)
+static void S18_M68K_HOT(m68k_op_move_32_ai_d)(void)
 {
 	uint res = DY;
 	uint ea = EA_AX_AI_32();
@@ -20088,7 +20088,7 @@ static void m68k_op_move_32_ai_a(void)
 }
 
 
-static void m68k_op_move_32_ai_ai(void)
+static void S18_M68K_HOT(m68k_op_move_32_ai_ai)(void)
 {
 	uint res = OPER_AY_AI_32();
 	uint ea = EA_AX_AI_32();
@@ -20102,7 +20102,7 @@ static void m68k_op_move_32_ai_ai(void)
 }
 
 
-static void m68k_op_move_32_ai_pi(void)
+static void S18_M68K_HOT(m68k_op_move_32_ai_pi)(void)
 {
 	uint res = OPER_AY_PI_32();
 	uint ea = EA_AX_AI_32();
@@ -21266,7 +21266,7 @@ static void m68k_op_movea_16_ai(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_movea_16_pi)(void)
+static void m68k_op_movea_16_pi(void)
 {
 	AX = MAKE_INT_16(OPER_AY_PI_16());
 }
@@ -21278,13 +21278,13 @@ static void m68k_op_movea_16_pd(void)
 }
 
 
-static void m68k_op_movea_16_di(void)
+static void S18_M68K_HOT(m68k_op_movea_16_di)(void)
 {
 	AX = MAKE_INT_16(OPER_AY_DI_16());
 }
 
 
-static void S18_M68K_HOT(m68k_op_movea_16_ix)(void)
+static void m68k_op_movea_16_ix(void)
 {
 	AX = MAKE_INT_16(OPER_AY_IX_16());
 }
@@ -21320,25 +21320,25 @@ static void m68k_op_movea_16_i(void)
 }
 
 
-static void m68k_op_movea_32_d(void)
+static void S18_M68K_HOT(m68k_op_movea_32_d)(void)
 {
 	AX = DY;
 }
 
 
-static void m68k_op_movea_32_a(void)
+static void S18_M68K_HOT(m68k_op_movea_32_a)(void)
 {
 	AX = AY;
 }
 
 
-static void m68k_op_movea_32_ai(void)
+static void S18_M68K_HOT(m68k_op_movea_32_ai)(void)
 {
 	AX = OPER_AY_AI_32();
 }
 
 
-static void m68k_op_movea_32_pi(void)
+static void S18_M68K_HOT(m68k_op_movea_32_pi)(void)
 {
 	AX = OPER_AY_PI_32();
 }
@@ -21362,7 +21362,7 @@ static void S18_M68K_HOT(m68k_op_movea_32_ix)(void)
 }
 
 
-static void m68k_op_movea_32_aw(void)
+static void S18_M68K_HOT(m68k_op_movea_32_aw)(void)
 {
 	AX = OPER_AW_32();
 }
@@ -21540,7 +21540,7 @@ static void m68k_op_move_16_toc_pcix(void)
 }
 
 
-static void m68k_op_move_16_toc_i(void)
+static void S18_M68K_HOT(m68k_op_move_16_toc_i)(void)
 {
 	m68ki_set_ccr(OPER_I_16());
 }
@@ -22205,7 +22205,7 @@ static void m68k_op_movem_16_re_al(void)
 }
 
 
-static void m68k_op_movem_32_re_pd(void)
+static void S18_M68K_HOT(m68k_op_movem_32_re_pd)(void)
 {
 	uint i = 0;
 	uint register_list = OPER_I_16();
@@ -22474,7 +22474,7 @@ static void m68k_op_movem_16_er_al(void)
 }
 
 
-static void m68k_op_movem_32_er_pi(void)
+static void S18_M68K_HOT(m68k_op_movem_32_er_pi)(void)
 {
 	uint i = 0;
 	uint register_list = OPER_I_16();
@@ -26902,7 +26902,7 @@ static void m68k_op_not_32_al(void)
 }
 
 
-static void m68k_op_or_8_er_d(void)
+static void S18_M68K_HOT(m68k_op_or_8_er_d)(void)
 {
 	uint res = MASK_OUT_ABOVE_8((DX |= MASK_OUT_ABOVE_8(DY)));
 
@@ -26968,7 +26968,7 @@ static void m68k_op_or_8_er_pd7(void)
 }
 
 
-static void m68k_op_or_8_er_di(void)
+static void S18_M68K_HOT(m68k_op_or_8_er_di)(void)
 {
 	uint res = MASK_OUT_ABOVE_8((DX |= OPER_AY_DI_8()));
 
@@ -27100,7 +27100,7 @@ static void m68k_op_or_16_er_di(void)
 }
 
 
-static void m68k_op_or_16_er_ix(void)
+static void S18_M68K_HOT(m68k_op_or_16_er_ix)(void)
 {
 	uint res = MASK_OUT_ABOVE_16((DX |= OPER_AY_IX_16()));
 
@@ -29032,7 +29032,7 @@ static void m68k_op_roxl_8_s(void)
 }
 
 
-static void m68k_op_roxl_16_s(void)
+static void S18_M68K_HOT(m68k_op_roxl_16_s)(void)
 {
 	uint* r_dst = &DY;
 	uint shift = (((REG_IR >> 9) - 1) & 7) + 1;
@@ -30974,7 +30974,7 @@ static void m68k_op_sub_16_er_pd(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_sub_16_er_di)(void)
+static void m68k_op_sub_16_er_di(void)
 {
 	uint* r_dst = &DX;
 	uint src = OPER_AY_DI_16();
@@ -32450,7 +32450,7 @@ static void S18_M68K_HOT(m68k_op_subq_16_d)(void)
 }
 
 
-static void m68k_op_subq_16_a(void)
+static void S18_M68K_HOT(m68k_op_subq_16_a)(void)
 {
 	uint* r_dst = &AY;
 
@@ -32458,7 +32458,7 @@ static void m68k_op_subq_16_a(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_subq_16_ai)(void)
+static void m68k_op_subq_16_ai(void)
 {
 	uint src = (((REG_IR >> 9) - 1) & 7) + 1;
 	uint ea = EA_AY_AI_16();
@@ -32538,7 +32538,7 @@ static void m68k_op_subq_16_ix(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_subq_16_aw)(void)
+static void m68k_op_subq_16_aw(void)
 {
 	uint src = (((REG_IR >> 9) - 1) & 7) + 1;
 	uint ea = EA_AW_16();
@@ -32724,7 +32724,7 @@ static void m68k_op_subx_8_rr(void)
 }
 
 
-static void S18_M68K_HOT(m68k_op_subx_16_rr)(void)
+static void m68k_op_subx_16_rr(void)
 {
 	uint* r_dst = &DX;
 	uint src = MASK_OUT_ABOVE_16(DY);
@@ -33797,7 +33797,7 @@ static void m68k_op_trapv(void)
 }
 
 
-static void m68k_op_tst_8_d(void)
+static void S18_M68K_HOT(m68k_op_tst_8_d)(void)
 {
 	uint res = MASK_OUT_ABOVE_8(DY);
 
@@ -33993,7 +33993,7 @@ static void S18_M68K_HOT(m68k_op_tst_16_ai)(void)
 }
 
 
-static void m68k_op_tst_16_pi(void)
+static void S18_M68K_HOT(m68k_op_tst_16_pi)(void)
 {
 	uint res = OPER_AY_PI_16();
 
@@ -34037,7 +34037,7 @@ static void m68k_op_tst_16_ix(void)
 }
 
 
-static void m68k_op_tst_16_aw(void)
+static void S18_M68K_HOT(m68k_op_tst_16_aw)(void)
 {
 	uint res = OPER_AW_16();
 
@@ -34167,7 +34167,7 @@ static void m68k_op_tst_32_pd(void)
 }
 
 
-static void m68k_op_tst_32_di(void)
+static void S18_M68K_HOT(m68k_op_tst_32_di)(void)
 {
 	uint res = OPER_AY_DI_32();
 
