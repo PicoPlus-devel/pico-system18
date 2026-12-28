@@ -116,12 +116,14 @@ set(S18_M68K_SRC
 add_executable(${projectname}
     main.cpp
     splash.cpp
+    splash_gfx.cpp
     ${S18_CORE_SRC}
     ${S18_M68K_SRC}
     DefaultSS444.c
     DefaultSS555.c
     carousel_art.c
     pico_shared/carousel.cpp
+    pico_shared/arcade_ui.cpp
 )
 
 # Hammer Away's and Desert Breaker's upright picture (Tate off) uses a canvas
@@ -198,6 +200,7 @@ pico_enable_stdio_usb(${projectname} 0)
 # What family_configure_target() used to do for us, inlined.
 # ---------------------------------------------------------------------------
 target_compile_definitions(${projectname} PRIVATE
+    FRENS_DIP_SWITCHES=2  # the DIP switches in the settings beside the game's own rows, see pico_shared/menu.h
     PICO_RP2040_USB_DEVICE_ENUMERATION_FIX=1
 )
 
@@ -372,6 +375,7 @@ target_include_directories(${projectname} PRIVATE
 
 add_subdirectory(pico_lib/dvi)
 add_subdirectory(pico_lib/util)
+set(FRENS_GFX_MENU 1) # the graphical menu, see pico_shared/menu_gfx.h
 add_subdirectory(pico_shared)
 add_subdirectory(tusb_xinput xinput_host)
 

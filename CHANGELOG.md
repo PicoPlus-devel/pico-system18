@@ -19,6 +19,7 @@ An emulator of ten arcade games of Sega's System 18 board (1989-1992) for RP2350
 
 - First release, with ten games: *Michael Jackson's Moonwalker*, *Shadow Dancer*, *Alien Storm*, *Bloxeed*, *Clutch Hitter*, *D. D. Crew*, *Desert Breaker*, *Hammer Away*, *Laser Ghost* and *Wally wo Sagase!*. See [Game data](https://github.com/PicoPlus-devel/pico-system18#game-data) in the readme for the files that are needed.
 - With more than one game on the SD card, a carousel lets you choose.
+- A graphical menu: a splash screen with a short 8-bit tune, a list of the games, and settings that open over the running game, in three color themes. See [Graphical menu](https://github.com/PicoPlus-devel/pico-system18#graphical-menu).
 - Two players, each with a controller. In Laser Ghost the D-pad moves a sight in place of the cabinet's gun, and in Wally wo Sagase! it replaces the trackball.
 - Strongly flashing effects are softened by default, because they can trigger seizures in people with photosensitive epilepsy. The setting *Flashing* shows them as in the arcade.
 - Desert Breaker and Hammer Away are shown upright, or full screen on a monitor turned on its side with *Tate mode*.

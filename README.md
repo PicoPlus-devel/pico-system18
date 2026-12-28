@@ -161,7 +161,7 @@ By default, zips that are not in the zip folder are downloaded from [ArcadeROMsD
 
 updateAll is maintained in [pico-bootLoader](https://github.com/PicoPlus-devel/pico-bootLoader), whose SD-card archive carries it as well. The same installer is also available there as a Python script, `updateAll.py`, for Linux and macOS, and as a PowerShell script, `updateAll.ps1`. The [updateAll README](https://github.com/PicoPlus-devel/pico-bootLoader/blob/main/updateAll/README.md) describes all three and their options.
 
-When no set is complete, the board shows a screen that names the missing files. **SELECT + START** opens the settings menu from that screen; its *USB drive mode* shows the SD card on a computer, so the ROM sets can be copied to it without removing the card. After leaving the menu, the board restarts and looks for the sets again.
+When no set is complete, the board shows a screen that names the missing files. **SELECT** opens the settings menu from that screen; its *USB drive mode* shows the SD card on a computer, so the ROM sets can be copied to it without removing the card. After leaving the menu, the board restarts and looks for the sets again.
 
 ***
 
@@ -232,9 +232,18 @@ There are no save files: the games have no save states, and high scores are not 
 
 ## Choosing a game
 
-With more than one set on the card, the board starts with a carousel of the games found: the title screen of each game, with its name and version to the right of it. The selected game is shown in colour in the middle of the screen, the games before and after it in grey above and below. **UP** and **DOWN** move one game, **LEFT** and **RIGHT** three, and the list wraps around; **A** or **START** starts the selected game. The carousel opens on the game played last and waits until a game is chosen. While a game runs, *Quit game* in the settings menu returns to the carousel. With one set on the card, that game starts at once.
+With more than one set on the card, the board starts with a carousel of the games found: the title screen of each game, with its name and version to the right of it. The selected game is shown in colour in the middle of the screen, the games before and after it in grey above and below. **UP** and **DOWN** move one game, **LEFT** and **RIGHT** three, and the list wraps around; **A** or **START** starts the selected game, and **SELECT** opens the settings menu. The bottom line shows the buttons with the names they have on the connected controller, such as O on a DualShock 4. The carousel opens on the game played last and waits until a game is chosen. While a game runs, *Quit game* in the settings menu returns to the carousel. With one set on the card, that game starts after the splash screen.
 
 When pico-bootLoader's attract mode starts the emulator, the carousel runs on to a randomly chosen game, which blinks and then starts. Any button stops the carousel on the game in the middle. Attract mode leaves Desert Breaker out as long as its data has not been copied into flash.
+
+### Graphical menu
+
+<img src="docs/screenshots/menu.png" alt="The splash screen, the game list, the settings over a running game and the list in the Light theme">
+
+- The game list, the settings and the messages have the same look, with the colors selected with **Theme** in the settings menu: *Dark*, *Light* or *NES grey*. The settings open in a panel; during a game, the game remains visible around and through it.
+- A short tune is played with the splash screen, and the line under the title ends in a firework on its last chord. The game list then opens as a circle from the firework. The tune starts 4 seconds after the video signal, because a monitor needs a few seconds before it shows a picture. Any button closes the splash screen and ends the tune. The tune can be turned off with **Startup tune** in the settings menu. The splash screen is not shown when the emulator is started from pico-bootLoader.
+- With **Button clicks** in the settings menu, a short click is heard when a button is pressed in the game list or the settings. It is off by default.
+- **System info** in the settings menu shows the version, the board the program was built for, a QR code that links to this repository, and the available space and size of the SD card, the flash memory and PSRAM.
 
 ***
 
@@ -242,7 +251,7 @@ When pico-bootLoader's attract mode starts the emulator, the carousel runs on to
 
 The SD card can be handed to a computer as an ordinary USB mass storage device, so the ROM sets can be copied onto it without moving the card to a card reader.
 
-Press **SELECT + START** to open the settings menu, select **USB drive mode**, and connect the board's USB port to a computer. The card is unmounted and appears on the computer as a removable drive. Copy or delete files, then eject the drive on the computer: the card is remounted and the game resumes.
+Open the settings menu (**SELECT** in the carousel, **SELECT + START** during a game), select **USB drive mode**, and connect the board's USB port to a computer. The card is unmounted and appears on the computer as a removable drive. Copy or delete files, then eject the drive on the computer: the card is remounted and the game resumes.
 
 **B** also leaves the screen. If no computer has claimed the drive within twenty seconds, it closes by itself. The entry is also available on the screen that reports missing game data; after leaving the menu from that screen, the board restarts and looks for the sets again.
 
@@ -305,7 +314,7 @@ The two layout columns name the buttons as on a SNES controller. On an Xbox pad,
 
 A coin is inserted when SELECT is released, and only when no other button was pressed while it was held, so opening the settings menu does not insert a coin. Each controller's SELECT feeds its own coin slot. While START is held, A switches the frame rate display (in the band above the picture) on or off. Button 1 has a rapid fire setting, *Rapid Fire on B*, named after the NES controller's button.
 
-**SELECT + START** opens the settings menu while the game keeps its state. With more than one game on the card, *Quit game* returns to the carousel of games. The menu also offers the screen mode (with or without scanlines) and the scanline type, *Tate mode* (Desert Breaker and Hammer Away only), the frame rate display, audio on/off, the button layout, rapid fire on B, the external audio output on boards that have one, the volume of the speaker or audio jack on the Fruit Jam, the Feather RP2350 with the TLV320DAC3100 and the Olimex RP2040-PICO-PC (a short tune plays while it is selected), the NeoPixel VU meter on the Fruit Jam, *Reset Game*, the controller test screen, [USB drive mode](#usb-drive-mode), BOOTSEL mode, the overscan fix for the menus and the [DIP switches](#dip-switches) of the game. When started from pico-bootLoader, it also offers *Return to boot loader*. Changes are only applied when **SAVE** is selected.
+**SELECT + START** opens the settings menu while the game keeps its state; in the carousel, **SELECT** alone does. With more than one game on the card, *Quit game* returns to the carousel of games. The menu also offers the screen mode (with or without scanlines) and the scanline type, *Tate mode* (Desert Breaker and Hammer Away only), the frame rate display, audio on/off, the button layout, rapid fire on B, the external audio output on boards that have one, the volume of the speaker or audio jack on the Fruit Jam, the Feather RP2350 with the TLV320DAC3100 and the Olimex RP2040-PICO-PC (a short tune plays while it is selected), the NeoPixel VU meter on the Fruit Jam, *Reset Game*, the controller test screen, [USB drive mode](#usb-drive-mode), BOOTSEL mode, the [theme, startup tune and button clicks](#graphical-menu) of the menu, *System info*, the overscan fix for the menus and the [DIP switches](#dip-switches) of the game. When started from pico-bootLoader, it also offers *Return to boot loader*. Changes are only applied when **SAVE** is selected.
 
 ### Tate mode
 
@@ -321,7 +330,7 @@ Both settings apply at once, without restarting the game.
 
 ### DIP switches
 
-While a game is running, the settings menu also lists its DIP switches. Saving a changed switch restarts the game. **DEFAULT** selects MAME's defaults. The choices are kept per version of the game, in `/SAVES/SYSTEM18` on the SD card.
+While a game is running, the settings menu also lists its DIP switches, under a heading of their own. Saving a changed switch restarts the game. **DEFAULT** selects MAME's defaults. The choices are kept per version of the game, in `/SAVES/SYSTEM18` on the SD card.
 
 Every game has these:
 
@@ -384,7 +393,7 @@ cd /path/to/Musashi && gcc -o m68kmake m68kmake.c && ./m68kmake . m68k_in.c && c
 tools/m68k_dispatch.py /path/to/Musashi/m68kops.c s18/musashi --hot s18/musashi/hot_handlers.txt
 ```
 
-The built-in screensaver image (`DefaultSS444.c`, `DefaultSS555.c`) is made from Moonwalker's title screen by `tools/mkdefaultss.py`, and the screenshots of this README by `tools/screenshots.sh`; both take the pictures from your own ROM sets through the host harness. The pictures of the game carousel (`carousel_art.c`) are made from each game's title screen by `tools/carousel_frames.sh` with pico_shared's `tools/mkcarousel.py`, also from your own ROM sets. `tools/mkupdateall.py` writes the sets into pico-bootLoader's `updateAll/updateAll.json` from the ROM table, `s18/s18_sets.c`.
+The built-in screensaver image (`DefaultSS444.c`, `DefaultSS555.c`) is made from Moonwalker's title screen by `tools/mkdefaultss.py`, and the screenshots of this README by `tools/screenshots.sh`; both take the pictures from your own ROM sets through the host harness. The pictures of the game carousel (`carousel_art.c`) are made from each game's title screen by `tools/carousel_frames.sh` with pico_shared's `tools/mkcarousel.py`, also from your own ROM sets. The picture of the splash screen (`splash_picture.h`) is made from `assets/SplashPicture.png` with pico_shared's `tools/mkpicture8.py`; its cabinet shows the picture of Moonwalker from the carousel. `tools/mkupdateall.py` writes the sets into pico-bootLoader's `updateAll/updateAll.json` from the ROM table, `s18/s18_sets.c`.
 
 ### Host test harness
 

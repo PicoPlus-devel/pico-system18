@@ -10,7 +10,8 @@
  * menu.
  *
  * Like the other arcade games of this family there is no ROM browser:
- *   - menu() is never called; only the settings menu (SELECT + START) is used.
+ *   - menu() is never called; only the settings menu is used (SELECT + START, or SELECT alone
+ *     outside a game).
  *   - a game is read from its folder below /roms/arcade (MWALK, SHDANCER,
  *     ...): MAME's zip, merged, or a split clone zip, as a zip or unzipped.
  *     With more than one game on the card a menu at start-up offers them;
@@ -56,6 +57,7 @@ FRENS_ATTRACT_DIRS_PSRAM("/roms/arcade/MWALK|/roms/arcade/SHDANCER|/roms/arcade/
 #include "FrensFonts.h"
 #include "carousel.h"
 #include "carousel_art.h"
+#include "arcade_ui.h"
 #include "gamepad.h"
 #include "menu.h"
 #include "menu_settings.h"
@@ -206,10 +208,10 @@ static s18_pads_t pads;
 // Two tables: with both sets on the card "Quit game" returns to the set menu;
 // with one there is nothing to quit to.
 // ---------------------------------------------------------------------------
-#define S18_VISIBILITY(canQuit)                                                            \
+#define S18_VISIBILITY(canQuit, runs)                                                     \
     {                                                                                     \
         [MOPT_EXIT_GAME] = (canQuit) ? 1 : -1, /* back to the set menu */                 \
-        [MOPT_RESET_GAME] = 1,                                                            \
+        [MOPT_RESET_GAME] = (runs) ? 1 : -1,                                              \
         [MOPT_REBOOT_TO_LOADER] = BOOTLOADER_BUILD, /* the bootloader's picker */         \
         [MOPT_SAVE_RESTORE_STATE] = -1,             /* no save states */                  \
         [MOPT_SCREENMODE] = 1,                                                            \
@@ -220,8 +222,8 @@ static s18_pads_t pads;
         [MOPT_FRAMESKIP] = 0,                                                             \
         [MOPT_DISPLAY_MODE] = ENABLEDVI,                                                  \
         [MOPT_EXTERNAL_AUDIO] = EXT_AUDIO_IS_ENABLED,                                     \
-        [MOPT_FONT_COLOR] = 0,                                                            \
-        [MOPT_FONT_BACK_COLOR] = 0,                                                       \
+        [MOPT_FONT_COLOR] = 1,                                                            \
+        [MOPT_FONT_BACK_COLOR] = 1,                                                       \
         [MOPT_FRUITJAM_VUMETER] = ENABLE_VU_METER,                                        \
         [MOPT_VOLUME_CONTROL] = FRENS_VOLUME_CONTROL,                                     \
         [MOPT_DMG_PALETTE] = 0,            /* Game Boy */                                 \
@@ -247,10 +249,16 @@ static s18_pads_t pads;
         [MOPT_BUTTON_LAYOUT] = 1, /* NES or SNES: pads with four face buttons */          \
         [MOPT_TATE_MODE] = 0,     /* the vertical games': set when one runs */            \
         [MOPT_DISABLE_PSRAM] = 0, /* the game needs PSRAM */                              \
+        [MOPT_DATE_TIME] = 0,     /* ROM browser only */                                  \
+        [MOPT_TEAR_FREE] = 0,                                                             \
+        [MOPT_REBOOT] = 0,        /* shown regardless */                                  \
+        [MOPT_BOX_ART] = 0,       /* ROM browser only */                                  \
+        [MOPT_MENU_TUNE] = 1,     /* no ROM browser that offers it */                     \
     }
 
-int8_t g_settings_visibility_tm_quit[MOPT_COUNT] = S18_VISIBILITY(1);
-int8_t g_settings_visibility_tm[MOPT_COUNT] = S18_VISIBILITY(0);
+static int8_t visibilityQuit[MOPT_COUNT] = S18_VISIBILITY(1, 1);
+static int8_t visibilityOnly[MOPT_COUNT] = S18_VISIBILITY(0, 1);
+static const int8_t visibilityList[MOPT_COUNT] = S18_VISIBILITY(0, 0);
 
 // The 8:7 modes stretch NES pixels; the board's are square-ish, so only the
 // 1:1 modes are offered.
@@ -290,6 +298,21 @@ static bool setTallCanvas(bool tall)
     return true;
 }
 
+// The 320x240 canvas for the settings menu, with the picture of the game on it:
+// it stays visible behind the menu. Right after the display has shown a whole
+// picture: this takes about as long as it is blanked then, a millisecond.
+static void menuCanvas()
+{
+    if (fbWidth == SCREENWIDTH && fbHeight == SCREENHEIGHT)
+        return;
+    Frens::waitForVSync();
+    if (!hstx_setFrameSize(SCREENWIDTH, SCREENHEIGHT))
+        panic("hstx_setFrameSize(%d, %d) failed\n", SCREENWIDTH, SCREENHEIGHT);
+    ArcadeUi::toMenuCanvas((uint16_t *)hstx_getframebuffer(), fbWidth, fbHeight);
+    fbWidth = SCREENWIDTH;
+    fbHeight = SCREENHEIGHT;
+}
+
 static inline uint16_t *fbLine(int line)
 {
     return hstx_getlineFromFramebuffer(line);
@@ -316,23 +339,11 @@ static inline uint16_t rgb(uint8_t r, uint8_t g, uint8_t b)
 }
 
 // ---------------------------------------------------------------------------
-// Text on the framebuffer, for the set menu, the error screens and the FPS
-// overlay. pico_shared's putText() only works inside its own menus, but the
-// 8x8 font is exported.
+// Text on the framebuffer, for the FPS overlay; the pages and the game list
+// are pico_shared's (arcade_ui.h, carousel.h), in the graphical menu's look.
 // ---------------------------------------------------------------------------
-static void screenClear(uint16_t bg)
-{
-    setTallCanvas(false); // the text screens are drawn on the 320x240 canvas
-    for (int y = 0; y < SCREENHEIGHT; y++)
-    {
-        uint16_t *dst = fbLine(y);
-        for (int x = 0; x < SCREENWIDTH; x++)
-            dst[x] = bg;
-    }
-}
-
 // col/row in 8x8 cells of the canvas (40x30); col < 0 centres the text.
-static void screenText(int col, int row, const char *s, uint16_t fg, uint16_t bg)
+static void overlayText(int col, int row, const char *s, uint16_t fg, uint16_t bg)
 {
     const int cols = SCREENWIDTH / FONT_CHAR_WIDTH;
     const int len = (int)strlen(s);
@@ -354,10 +365,7 @@ static void screenText(int col, int row, const char *s, uint16_t fg, uint16_t bg
     }
 }
 
-#define SCR_BG rgb(0, 0, 0)
-#define SCR_FG rgb(200, 200, 200)
-#define SCR_HI rgb(255, 64, 64)
-#define SCR_FILE rgb(255, 255, 255)
+#define PROGRAM "picoSystem18"
 
 static void setDir(int set, char *buf, size_t n)
 {
@@ -365,38 +373,39 @@ static void setDir(int set, char *buf, size_t n)
 }
 
 // No SD card, or no complete ROM set: the folders, and what is missing.
+static const char NO_SETS_MORE[] = ", with USB drive mode";
 static void drawNoSetsScreen()
 {
     char buf[48];
-    int row = 1;
+    int row = 3;
 
-    screenClear(SCR_BG);
-    screenText(-1, row++, "picoSystem18", SCR_HI, SCR_BG);
-    row++;
+    setTallCanvas(false); // the pages and the game list are drawn on the 320x240 canvas
+    ArcadeUi::page(PROGRAM);
+    ArcadeUi::settingsLine(NO_SETS_MORE);
     if (!Frens::isPsramEnabled())
     {
-        screenText(1, row++, "This board has no PSRAM.", SCR_HI, SCR_BG);
+        ArcadeUi::text(1, row++, "This board has no PSRAM.", MenuGfx::WARN);
         row++;
-        screenText(1, row++, "The game needs a board with", SCR_FG, SCR_BG);
-        screenText(1, row++, "PSRAM, such as the Adafruit Fruit", SCR_FG, SCR_BG);
-        screenText(1, row++, "Jam or the Pimoroni Pico Plus 2.", SCR_FG, SCR_BG);
+        ArcadeUi::text(1, row++, "The game needs a board with", MenuGfx::TEXT);
+        ArcadeUi::text(1, row++, "PSRAM, such as the Adafruit Fruit", MenuGfx::TEXT);
+        ArcadeUi::text(1, row++, "Jam or the Pimoroni Pico Plus 2.", MenuGfx::TEXT);
     }
     else if (!sdOk)
     {
-        screenText(1, row++, "No SD card found.", SCR_HI, SCR_BG);
+        ArcadeUi::text(1, row++, "No SD card found.", MenuGfx::WARN);
     }
     else
     {
-        screenText(1, row++, "No complete ROM set found.", SCR_HI, SCR_BG);
+        ArcadeUi::text(1, row++, "No complete ROM set found.", MenuGfx::WARN);
         row++;
-        screenText(1, row++, "Copy MAME's zips, as they are or", SCR_FG, SCR_BG);
-        screenText(1, row++, "unzipped, each to its folder:", SCR_FG, SCR_BG);
+        ArcadeUi::text(1, row++, "Copy MAME's zips, as they are or", MenuGfx::TEXT);
+        ArcadeUi::text(1, row++, "unzipped, each to its folder:", MenuGfx::TEXT);
         for (int s = 0; s < S18_SET_COUNT; s++)
         {
             snprintf(buf, sizeof(buf), "%s.zip -> %s", s18_sets[s].mameset, s18_sets[s].folder);
-            screenText(3, row++, buf, SCR_FILE, SCR_BG);
+            ArcadeUi::text(3, row++, buf, MenuGfx::FOLDER);
         }
-        screenText(1, row++, "in " ROMROOT, SCR_FG, SCR_BG);
+        ArcadeUi::text(1, row++, "in " ROMROOT, MenuGfx::TEXT);
         for (int s = 0; s < S18_SET_COUNT && row < 24; s++)
         {
             if (!probed[s])
@@ -407,7 +416,7 @@ static void drawNoSetsScreen()
             const s18_files_t missing = s18_variant_files((s18_set_id_t)s, v) & ~probed[s];
             row++;
             snprintf(buf, sizeof(buf), "%s lacks:", si->folder);
-            screenText(1, row++, buf, SCR_FG, SCR_BG);
+            ArcadeUi::text(1, row++, buf, MenuGfx::TEXT);
             int shown = 0, n = 0;
             for (int i = 0; i < si->nfiles; i++)
             {
@@ -417,66 +426,34 @@ static void drawNoSetsScreen()
                 if (shown < 6 && row < 25)
                 {
                     snprintf(buf, sizeof(buf), "  %s", si->files[i].name);
-                    screenText(1, row++, buf, SCR_FILE, SCR_BG);
+                    ArcadeUi::text(1, row++, buf, MenuGfx::FOLDER);
                     shown++;
                 }
             }
             if (n > shown && row < 25)
             {
                 snprintf(buf, sizeof(buf), "  ...and %d more", n - shown);
-                screenText(1, row++, buf, SCR_FG, SCR_BG);
+                ArcadeUi::text(1, row++, buf, MenuGfx::TEXT);
             }
         }
     }
-    screenText(1, 26, "SELECT+START opens settings, which", SCR_HI, SCR_BG);
-    screenText(1, 27, "can enter USB drive mode.", SCR_HI, SCR_BG);
 }
 
 // A set whose files looked complete could not be started.
 static void drawFailedScreen(int set, const char *why)
 {
-    printf("%s could not be started: %s\n", s18_sets[set].title, why);
-    char buf[48];
-    screenClear(SCR_BG);
-    snprintf(buf, sizeof(buf), "%s", s18_sets[set].folder);
-    screenText(1, 2, buf, SCR_HI, SCR_BG);
-    screenText(1, 4, "could not be started:", SCR_FG, SCR_BG);
-    screenText(1, 6, why, SCR_FILE, SCR_BG);
-    screenText(1, 27, "Press START to continue.", SCR_HI, SCR_BG);
+    setTallCanvas(false); // the pages and the game list are drawn on the 320x240 canvas
+    ArcadeUi::failed(PROGRAM, s18_sets[set].title, why);
 }
 
 // ---------------------------------------------------------------------------
 // The screen while a set loads from the SD card (a few seconds): its title,
 // its version and a bar that the loader fills (s18_load_progress).
 // ---------------------------------------------------------------------------
-#define LOAD_BAR_X0 60
-#define LOAD_BAR_X1 260
-#define LOAD_BAR_Y0 124
-#define LOAD_BAR_Y1 134
-
-static void drawLoadBar(uint32_t done, uint32_t total)
-{
-    const int inner = LOAD_BAR_X1 - LOAD_BAR_X0 - 4;
-    const int fill = LOAD_BAR_X0 + 2 + (total ? (int)((uint64_t)inner * (done < total ? done : total) / total) : 0);
-    for (int y = LOAD_BAR_Y0; y < LOAD_BAR_Y1; y++)
-    {
-        uint16_t *d = fbLine(y);
-        for (int x = LOAD_BAR_X0; x < LOAD_BAR_X1; x++)
-        {
-            const bool edge = y == LOAD_BAR_Y0 || y == LOAD_BAR_Y1 - 1 || x == LOAD_BAR_X0 || x == LOAD_BAR_X1 - 1;
-            const bool gap = y == LOAD_BAR_Y0 + 1 || y == LOAD_BAR_Y1 - 2 || x == LOAD_BAR_X0 + 1 || x == LOAD_BAR_X1 - 2;
-            d[x] = edge ? SCR_FG : (!gap && x < fill) ? SCR_HI : SCR_BG;
-        }
-    }
-}
-
 static void drawLoadingScreen(int set)
 {
-    screenClear(SCR_BG);
-    screenText(-1, 11, s18_sets[set].title, SCR_FILE, SCR_BG);
-    screenText(-1, 13, s18_sets[set].variant_name[available[set]], SCR_FG, SCR_BG);
-    drawLoadBar(0, 1);
-    screenText(-1, 18, "Loading...", SCR_FG, SCR_BG);
+    setTallCanvas(false); // the pages and the game list are drawn on the 320x240 canvas
+    ArcadeUi::loading(s18_sets[set].title, s18_sets[set].variant_name[available[set]]);
 }
 
 // ---------------------------------------------------------------------------
@@ -677,22 +654,18 @@ static void clearRestartMark()
 
 // The probe on the screen: a row per set, filled in as its files are looked
 // for (reading the card can take seconds on some boards).
-#define SCR_OK rgb(96, 255, 96)
-#define SCR_DIM rgb(120, 120, 120)
 #define PROBE_ROW 6 // the first set's row
 
 static void drawProbeScreen()
 {
-    screenClear(SCR_BG);
-    screenText(-1, 1, "picoSystem18", SCR_HI, SCR_BG);
-    screenText(1, 3, "Looking for the games in " ROMROOT, SCR_FG, SCR_BG);
+    setTallCanvas(false); // the pages and the game list are drawn on the 320x240 canvas
+    ArcadeUi::page(PROGRAM);
+    ArcadeUi::text(1, 3, "Looking for the games in " ROMROOT, MenuGfx::TEXT);
 }
 
-static void drawProbeRow(int set, const char *status, uint16_t fg)
+static void drawProbeRow(int set, const char *status, MenuGfx::Ink ink)
 {
-    char buf[48];
-    snprintf(buf, sizeof(buf), "%-26.26s %-12.12s", s18_sets[set].title, status);
-    screenText(1, PROBE_ROW + set, buf, fg, SCR_BG);
+    ArcadeUi::text(1, PROBE_ROW + set, s18_sets[set].title, ink, status);
 }
 
 // The sets that can be played. Without PSRAM nothing can run: the card is
@@ -713,7 +686,7 @@ static void probeSets()
     drawProbeScreen();
     for (int s = 0; s < S18_SET_COUNT; s++)
     {
-        drawProbeRow(s, "looking...", SCR_FG);
+        drawProbeRow(s, "looking...", MenuGfx::SOFT);
         setDir(s, dir, sizeof(dir));
         probed[s] = s18_probe((s18_set_id_t)s, &romIo, dir);
         available[s] = s18_variant_found((s18_set_id_t)s, probed[s]);
@@ -722,12 +695,12 @@ static void probeSets()
             navailable++;
             printf("%-17s %s (%s)\n", s18_sets[s].title, s18_sets[s].variant_set[available[s]],
                    s18_sets[s].variant_name[available[s]]);
-            drawProbeRow(s, "found", SCR_OK);
+            drawProbeRow(s, "found", MenuGfx::TEXT);
         }
         else
         {
             printf("%-17s not found (%d files of it)\n", s18_sets[s].title, __builtin_popcountll(probed[s]));
-            drawProbeRow(s, "not found", SCR_DIM);
+            drawProbeRow(s, "not found", MenuGfx::SOFT);
         }
     }
 }
@@ -1046,7 +1019,7 @@ static const char *writeFlashPart(int set, int v, const char *dir)
         return "It needs more flash than this board has.";
     const uint8_t *parts[S18_P_COUNT];
     uint32_t sizes[S18_P_COUNT];
-    s18_load_progress = drawLoadBar;
+    s18_load_progress = ArcadeUi::loadingBar;
     const s18_files_t got =
         s18_load((s18_set_id_t)set, v, &romIo, dir, psramAlloc, psramFree, FLASH_PARTS, parts, sizes);
     s18_load_progress = nullptr;
@@ -1152,7 +1125,7 @@ static void startSet(int set)
             restartToStart(set); // see restartToStart()
         }
     }
-    s18_load_progress = drawLoadBar;
+    s18_load_progress = ArcadeUi::loadingBar;
     const s18_files_t got = s18_load((s18_set_id_t)set, v, &romIo, dir, psramAlloc, psramFree, mask, parts, sizes);
     s18_load_progress = nullptr;
     if (got != s18_parts_files((s18_set_id_t)set, v, mask))
@@ -1180,7 +1153,7 @@ static void startSet(int set)
     s18_render_begin();
     running = set;
     // the Tate setting only for a vertical game
-    g_settings_visibility_tm[MOPT_TATE_MODE] = g_settings_visibility_tm_quit[MOPT_TATE_MODE] =
+    visibilityOnly[MOPT_TATE_MODE] = visibilityQuit[MOPT_TATE_MODE] =
         s18_sets[set].rot ? 1 : 0;
     writeLastSet(set);
     printf("Started %s (%s) in %lu ms; SRAM arena %lu of %lu bytes (program pages %lu)\n", s18_sets[set].title,
@@ -1201,10 +1174,11 @@ static bool needsCopy(int set)
     return !partsFit(set, available[set], S18_ALL_PARTS) && !flashPartValid(set, available[set]);
 }
 
+static bool fromSplash = false; // the splash screen is still shown
+
 static void enterChooser()
 {
     running = -1;
-    g_settings_visibility_tm[MOPT_TATE_MODE] = g_settings_visibility_tm_quit[MOPT_TATE_MODE] = 0;
     menuSetEmulatorOptions(nullptr, 0); // the DIP switches are those of a running set
     int sel = readLastSet();
     if (available[sel] < 0)
@@ -1212,8 +1186,11 @@ static void enterChooser()
             if (available[s] >= 0)
                 sel = s;
     s18_pads_reset(&pads);
-    screenClear(SCR_BG);
+    setTallCanvas(false); // the pages and the game list are drawn on the 320x240 canvas
     carouselBegin(carousel, sel);
+    if (fromSplash)
+        carouselReveal();
+    fromSplash = false;
     state = State::Chooser;
 }
 
@@ -1885,15 +1862,15 @@ static void paintBorders()
 static void drawFps()
 {
     char s[3] = {(char)('0' + (fps / 10) % 10), (char)('0' + fps % 10), 0};
-    screenText(1, 0, s, rgb(255, 255, 255), rgb(0, 0, 0));
+    overlayText(1, 0, s, rgb(255, 255, 255), rgb(0, 0, 0));
 #if FRENS_HDMI // the LCD (FRENS_LCD) has no resyncs
     const int n = get_video_output_resync_count();
     char r[3] = {'R', (char)(n < 10 ? '0' + n : '+'), 0};
-    screenText(4, 0, r, rgb(255, 255, 255), rgb(0, 0, 0));
+    overlayText(4, 0, r, rgb(255, 255, 255), rgb(0, 0, 0));
 #endif
 #if S18_FRAME_STATS
     // the measuring build: the last window's times (statsAdd)
-    screenText(7, 0, statsLine, rgb(255, 255, 0), rgb(0, 0, 0));
+    overlayText(7, 0, statsLine, rgb(255, 255, 0), rgb(0, 0, 0));
 #endif
 }
 
@@ -2291,7 +2268,9 @@ static void processPerFrame()
     const uint32_t in = s18_pads_map(&pads, p1, p2, g1, g2, settings.flags.rapidFireOnB, &settingsCombo, &fpsToggle);
     if (fpsToggle)
         settings.flags.displayFrameRate = !settings.flags.displayFrameRate;
-    if (settingsCombo)
+    // Outside a game SELECT pressed and let go alone, a coin in a game, opens
+    // the settings menu too: as in the other emulators' lists
+    if (settingsCombo || (state != State::Game && (in & (S18_IN_COIN1 | S18_IN_COIN2))))
         showSettings = true;
 
     if (showSettings)
@@ -2299,9 +2278,10 @@ static void processPerFrame()
         showSettings = false;
         waitSound(); // core1 idle: Reset Game resets the sound board from here
         audioPending = false;
-        g_settings_visibility =
-            (state == State::Game && navailable > 1) ? g_settings_visibility_tm_quit : g_settings_visibility_tm;
-        setTallCanvas(false); // the settings menu draws on the 320x240 canvas
+        g_settings_visibility = state != State::Game ? visibilityList
+                                : navailable > 1     ? visibilityQuit
+                                                     : visibilityOnly;
+        menuCanvas(); // the settings menu draws on the 320x240 canvas
         int rval = showSettingsMenu(true);
 
         // menu.cpp saves only down the SAVE path; `settings` only ever holds
@@ -2470,12 +2450,15 @@ static void processPerFrame()
             enterSets();
             bordersValid = false;
         }
+        else
+            ArcadeUi::settingsLine();
         break;
     case State::NoSets:
 #if FRENS_ATTRACT_APP
         if (Frens::attractActive())
             Frens::attractNext(); // nothing to show
 #endif
+        ArcadeUi::settingsLine(NO_SETS_MORE);
         break;
     }
 
@@ -2533,7 +2516,7 @@ int main()
     // All arcade games share /settings_ARC.dat and with it currentDir. Keep it
     // at /roms/arcade, which every arcade game creates.
     strcpy(settings.currentDir, ROMROOT);
-    g_settings_visibility = g_settings_visibility_tm;
+    g_settings_visibility = visibilityList;
     g_available_screen_modes = g_available_screen_modes_ct;
     if (!g_available_screen_modes[static_cast<int>(settings.screenMode)])
         settings.screenMode = ScreenMode::NOSCANLINE_1_1;
@@ -2573,7 +2556,11 @@ int main()
     if (restartSet >= 0 && available[restartSet] >= 0)
         startSet(restartSet);
     else
+    {
+        if (restartSet < 0)
+            fromSplash = ArcadeUi::splash();
         enterSets();
+    }
 
     paceFrame(true);
     lastFrameUs = Frens::time_us();
