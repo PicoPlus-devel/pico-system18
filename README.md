@@ -241,6 +241,7 @@ When pico-bootLoader's attract mode starts the emulator, the carousel runs on to
 <img src="docs/screenshots/menu.png" alt="The splash screen, the game list, the settings over a running game and the list in the Light theme">
 
 - The game list, the settings and the messages have the same look, with the colors selected with **Theme** in the settings menu: *Dark*, *Light* or *NES grey*. The settings open in a panel; during a game, the game remains visible around and through it.
+- Changed settings are saved when the settings are closed, also when that is done with an entry such as *Reset Game*. **UNDO** takes back the changes made since the settings were opened, and **DEFAULT** restores the default values; SELECT goes to these two buttons. A change that restarts the board or the game asks for confirmation first.
 - The monitor of the cabinet on the splash screen shows a title screen and a few seconds of the game, repeated for as long as the splash screen is shown.
 - A short tune is played with the splash screen, and the line under the title ends in a firework on its last chord. The game list then opens as a circle from the firework. The tune starts 4 seconds after the video signal, because a monitor needs a few seconds before it shows a picture. Any button closes the splash screen and ends the tune. The tune can be turned off with **Startup tune** in the settings menu. The splash screen is not shown when the emulator is started from pico-bootLoader.
 - With **Pictures in list** in the settings menu, opened from the game list, the title screens in the list are turned on or off.
@@ -316,7 +317,7 @@ The two layout columns name the buttons as on a SNES controller. On an Xbox pad,
 
 A coin is inserted when SELECT is released, and only when no other button was pressed while it was held, so opening the settings menu does not insert a coin. Each controller's SELECT feeds its own coin slot. While START is held, A switches the frame rate display (in the band above the picture) on or off. Button 1 has a rapid fire setting, *Rapid Fire on B*, named after the NES controller's button.
 
-**SELECT + START** opens the settings menu while the game keeps its state; in the carousel, **SELECT** alone does. With more than one game on the card, *Quit game* returns to the carousel of games. The menu also offers the screen mode (with or without scanlines) and the scanline type, *Tate mode* (Desert Breaker and Hammer Away only), the frame rate display, audio on/off, the button layout, rapid fire on B, the external audio output on boards that have one, the volume of the speaker or audio jack on the Fruit Jam, the Feather RP2350 with the TLV320DAC3100 and the Olimex RP2040-PICO-PC (a short tune plays while it is selected), the NeoPixel VU meter on the Fruit Jam, *Reset Game*, the controller test screen, [USB drive mode](#usb-drive-mode), BOOTSEL mode, the [theme, startup tune and button clicks](#graphical-menu) of the menu, *System info*, the overscan fix for the menus and the [DIP switches](#dip-switches) of the game. When started from pico-bootLoader, it also offers *Return to boot loader*. Changes are only applied when **SAVE** is selected.
+**SELECT + START** opens the settings menu while the game keeps its state; in the carousel, **SELECT** alone does. With more than one game on the card, *Quit game* returns to the carousel of games. The menu also offers the screen mode (with or without scanlines) and the scanline type, *Tate mode* (Desert Breaker and Hammer Away only), the frame rate display, audio on/off, the button layout, rapid fire on B, the external audio output on boards that have one, the volume of the speaker or audio jack on the Fruit Jam, the Feather RP2350 with the TLV320DAC3100 and the Olimex RP2040-PICO-PC (a short tune plays while it is selected), the NeoPixel VU meter on the Fruit Jam, *Reset Game*, the controller test screen, [USB drive mode](#usb-drive-mode), BOOTSEL mode, the [theme, startup tune and button clicks](#graphical-menu) of the menu, *System info*, the overscan fix for the menus and the [DIP switches](#dip-switches) of the game. When started from pico-bootLoader, it also offers *Return to boot loader*. Changes are saved when the menu is closed, see [Graphical menu](#graphical-menu).
 
 ### Tate mode
 
@@ -332,7 +333,7 @@ Both settings apply at once, without restarting the game.
 
 ### DIP switches
 
-While a game is running, the settings menu also lists its DIP switches, under a heading of their own. Saving a changed switch restarts the game. **DEFAULT** selects MAME's defaults. The choices are kept per version of the game, in `/SAVES/SYSTEM18` on the SD card.
+While a game is running, the settings menu also lists its DIP switches, under a heading of their own. A changed switch restarts the game; the menu asks for confirmation first. **DEFAULT** selects MAME's defaults. The choices are kept per version of the game, in `/SAVES/SYSTEM18` on the SD card.
 
 Every game has these:
 

@@ -868,7 +868,11 @@ static void startDips(int set, int variant)
         dipOptions[k] = {dips[k].label, dips[k].help, dips[k].count, dips[k].names,
                          s18_dip_choice(&dips[k], defaults), dipGets[k], dipSets[k]};
     }
-    menuSetEmulatorOptions(dipOptions, ndips);
+    uint32_t restartRows = 0; // the switches of the board, not the options
+    for (int k = 0; k < ndips; k++)
+        if (dips[k].port != S18_DIP_OPTS)
+            restartRows |= 1u << k;
+    menuSetEmulatorOptions(dipOptions, ndips, restartRows);
     s18_set_dips(dipPorts);
 }
 

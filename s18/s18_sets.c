@@ -378,7 +378,7 @@ static const uint8_t sprites_map_desertbr[128] = {
     79, 80, 81, 82, 83, 84, 30, 30, 85, 86, 87, 88, 89, 90, 91, 30,
 };
 
-#define DIP_HELP(text) text ". Saving restarts game"
+#define DIP_HELP(text) text ". Restarts the game"
 #define DIP(label, text, port, mask, names, values) {label, DIP_HELP(text), port, mask, N(values), names, values}
 
 /* an option of the port (S18_DIP_OPTS): it applies at once, without a restart */

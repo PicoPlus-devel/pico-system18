@@ -24,7 +24,7 @@ An emulator of ten arcade games of Sega's System 18 board (1989-1992) for RP2350
 - Strongly flashing effects are softened by default, because they can trigger seizures in people with photosensitive epilepsy. The setting *Flashing* shows them as in the arcade.
 - Desert Breaker and Hammer Away are shown upright, or full screen on a monitor turned on its side with *Tate mode*.
 - The games run at 60 Hz, which is 4.8% faster than the arcade board. In the busiest scenes of some games, such as Alien Storm and Laser Ghost, not every picture is drawn; the speed of the game and its sound do not change.
-- The DIP switches can be changed in the settings menu. Saving a change restarts the game.
+- The DIP switches can be changed in the settings menu. A change restarts the game; the menu asks first.
 - There are no save states, and a high score is kept only until the board is reset or switched off.
 - Tested on the Adafruit Fruit Jam. The other boards have not been tested yet.
 
