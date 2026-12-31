@@ -14,17 +14,18 @@
  * clones' program ROMs sit in subfolders there.
  *
  * Masks are 64 bits (the sets have more files than 32 with the variants). The
- * caller names the files it wants and where each goes (a callback).
+ * caller names the files it wants and gets each a piece at a time (a
+ * callback).
  *
- * Without a destination the loader only probes: zip entries are taken from
+ * Without the callback the loader only probes: zip entries are taken from
  * the central directory, without inflating anything.
  *
  * The file system is reached through s18_io_t, so the same code runs on FatFs
  * on the board and on stdio in the host harness. Large buffers come from the
- * allocator of s18_io_t, never the stack: the inflate state alone is about
- * 8 KB. Files are read CHUNK bytes at a time, never whole. A loose file is
- * read twice when it is loaded (once for its CRC, then into place); a zip
- * entry is inflated straight into place.
+ * allocator of s18_io_t, never the stack: the inflate state is about 8 KB,
+ * and its window 32 KB. Files are read CHUNK bytes at a time, never whole. A
+ * loose file is read twice when it is loaded (once for its CRC, to know which
+ * file it is, then for the data).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,17 +34,26 @@
 #include "s18.h"
 #include "miniz.h"
 
-typedef uint8_t *(*dest_fn)(void *arg, int i);
-
 typedef struct
 {
     const s18_set_info_t *s;
     s18_files_t want; /* the files asked for */
-    dest_fn dest;       /* NULL: probe */
+    s18_put_fn put;   /* NULL: probe */
     void *arg;
 } job_t;
 
 #define BIT(i) ((s18_files_t)1 << (i))
+
+/* s18.h: the progress of a load (not a probe), after each file */
+void (*s18_load_progress)(uint32_t done, uint32_t total);
+static uint32_t prog_done, prog_total;
+
+static void file_loaded(const job_t *j, int idx)
+{
+    prog_done += j->s->files[idx].size;
+    if (s18_load_progress)
+        s18_load_progress(prog_done, prog_total);
+}
 
 #define CHUNK 4096 /* the read buffer */
 
@@ -79,11 +89,6 @@ static void tmp_free(const s18_io_t *io, void *p)
         io->free(io->ctx, p);
     else
         free(p);
-}
-
-static uint32_t crc32_of(const uint8_t *p, size_t n)
-{
-    return (uint32_t)mz_crc32(MZ_CRC32_INIT, p, n);
 }
 
 /* The CRC of the file's first len bytes, read through buf (CHUNK bytes).
@@ -146,56 +151,91 @@ static int equals_ci(const char *a, const char *b)
 #define ZIP_LFH_SIG 0x04034b50u
 #define ZIP_EOCD_SEARCH 1024 /* covers a TorrentZip comment and then some */
 
-/* Extracts one entry to dst (exactly `size` bytes), verifying the CRC. */
-static int zip_extract(const s18_io_t *io, void *fh, uint32_t lfh_ofs, int method, uint32_t comp_size, uint8_t *dst,
-                       uint32_t size, uint32_t crc)
+/* Reads `size` bytes at data_ofs of an open file through buf (CHUNK bytes)
+ * and gives them to put() as file idx. Returns 0 unless the CRC is right. */
+static int put_raw(const job_t *j, const s18_io_t *io, void *fh, uint32_t data_ofs, uint8_t *buf, int idx,
+                   uint32_t size, uint32_t crc)
+{
+    mz_ulong c = MZ_CRC32_INIT;
+    for (uint32_t ofs = 0; ofs < size;)
+    {
+        const uint32_t n = size - ofs < CHUNK ? size - ofs : CHUNK;
+        if (io->read_at(io->ctx, fh, data_ofs + ofs, buf, n) != (int)n)
+            return 0;
+        c = mz_crc32(c, buf, n);
+        j->put(j->arg, idx, ofs, buf, n);
+        ofs += n;
+    }
+    return (uint32_t)c == crc;
+}
+
+/* Extracts one entry, giving it to put() as file idx, and verifies the CRC. */
+static int zip_extract(const job_t *j, const s18_io_t *io, void *fh, uint32_t lfh_ofs, int method,
+                       uint32_t comp_size, int idx, uint32_t size, uint32_t crc)
 {
     uint8_t lfh[30];
     if (io->read_at(io->ctx, fh, lfh_ofs, lfh, sizeof(lfh)) != (int)sizeof(lfh) || le32(lfh) != ZIP_LFH_SIG)
         return 0;
     uint32_t data_ofs = lfh_ofs + 30 + le16(lfh + 26) + le16(lfh + 28);
 
+    uint8_t *in = (uint8_t *)tmp_alloc(io, CHUNK);
+    if (!in)
+        return 0;
     if (method == 0 && comp_size == size)
     {
-        /* stored: straight into place */
-        return io->read_at(io->ctx, fh, data_ofs, dst, size) == (int)size && crc32_of(dst, size) == crc;
+        const int ok = put_raw(j, io, fh, data_ofs, in, idx, size, crc); /* stored */
+        tmp_free(io, in);
+        return ok;
     }
-    if (method != 8)
-        return 0;
 
-    /* deflated: inflated into place, the compressed data read a chunk at a
-     * time */
-    uint8_t *in = (uint8_t *)tmp_alloc(io, CHUNK);
-    tinfl_decompressor *d = in ? (tinfl_decompressor *)tmp_alloc(io, sizeof(tinfl_decompressor)) : NULL;
+    /* deflated: the compressed data is read a chunk at a time, and inflated
+     * into a window of the 32 KB the format looks back, handed on each time
+     * something was added */
+    tinfl_decompressor *d = method == 8 ? (tinfl_decompressor *)tmp_alloc(io, sizeof(tinfl_decompressor)) : NULL;
+    uint8_t *win = d ? (uint8_t *)tmp_alloc(io, TINFL_LZ_DICT_SIZE) : NULL;
     int ok = 0;
-    if (d)
+    if (win)
     {
         tinfl_init(d);
         tinfl_status st = TINFL_STATUS_FAILED;
-        uint32_t in_ofs = 0, in_len = 0, in_pos = 0;
-        size_t out_pos = 0;
+        uint32_t in_ofs = 0, in_len = 0, in_pos = 0, out_pos = 0;
+        mz_ulong c = MZ_CRC32_INIT;
         do
         {
             if (in_pos == in_len && in_ofs < comp_size)
             {
                 in_len = comp_size - in_ofs < CHUNK ? comp_size - in_ofs : CHUNK;
                 if (io->read_at(io->ctx, fh, data_ofs + in_ofs, in, in_len) != (int)in_len)
+                {
+                    st = TINFL_STATUS_FAILED;
                     break;
+                }
                 in_ofs += in_len;
                 in_pos = 0;
             }
-            size_t in_sz = in_len - in_pos, out_sz = size - out_pos;
-            const int more = in_ofs < comp_size ? TINFL_FLAG_HAS_MORE_INPUT : 0;
-            st = tinfl_decompress(d, in + in_pos, &in_sz, dst, dst + out_pos, &out_sz,
-                                  TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | more);
+            const uint32_t wpos = out_pos & (TINFL_LZ_DICT_SIZE - 1);
+            size_t in_sz = in_len - in_pos, out_sz = TINFL_LZ_DICT_SIZE - wpos;
+            st = tinfl_decompress(d, in + in_pos, &in_sz, win, win + wpos, &out_sz,
+                                  in_ofs < comp_size ? TINFL_FLAG_HAS_MORE_INPUT : 0);
             in_pos += (uint32_t)in_sz;
-            out_pos += out_sz;
-        } while (st == TINFL_STATUS_NEEDS_MORE_INPUT);
-        ok = (st == TINFL_STATUS_DONE && out_pos == size);
+            if (out_sz > size - out_pos)
+            {
+                st = TINFL_STATUS_FAILED; /* longer than the directory says */
+                break;
+            }
+            if (out_sz)
+            {
+                c = mz_crc32(c, win + wpos, out_sz);
+                j->put(j->arg, idx, out_pos, win + wpos, (uint32_t)out_sz);
+            }
+            out_pos += (uint32_t)out_sz;
+        } while (st == TINFL_STATUS_NEEDS_MORE_INPUT || st == TINFL_STATUS_HAS_MORE_OUTPUT);
+        ok = st == TINFL_STATUS_DONE && out_pos == size && (uint32_t)c == crc;
     }
+    tmp_free(io, win);
     tmp_free(io, d);
     tmp_free(io, in);
-    return ok && crc32_of(dst, size) == crc;
+    return ok;
 }
 
 static s18_files_t load_zip(const job_t *j, const s18_io_t *io, const char *path, s18_files_t found)
@@ -248,14 +288,16 @@ static s18_files_t load_zip(const job_t *j, const s18_io_t *io, const char *path
         int idx = wanted(j, found, size, crc);
         if (idx < 0)
             continue;
-        if (!j->dest)
+        if (!j->put)
         {
             found |= BIT(idx); /* probe: the directory's CRC is enough */
             continue;
         }
-        uint8_t *dst = j->dest(j->arg, idx);
-        if (dst && zip_extract(io, fh, lfh_ofs, method, comp_size, dst, size, crc))
+        if (zip_extract(j, io, fh, lfh_ofs, method, comp_size, idx, size, crc))
+        {
             found |= BIT(idx);
+            file_loaded(j, idx);
+        }
     }
 
     io->close(io->ctx, fh);
@@ -297,16 +339,18 @@ static s18_files_t load_loose(const job_t *j, const s18_io_t *io, const char *pa
     if (buf && crc32_file(io, fh, size, buf, &crc))
     {
         int idx = wanted(j, found, size, crc);
-        if (idx >= 0 && !j->dest)
+        if (idx >= 0 && !j->put)
         {
             found |= BIT(idx);
         }
         else if (idx >= 0)
         {
             /* read again, now that its place is known */
-            uint8_t *dst = j->dest(j->arg, idx);
-            if (dst && io->read_at(io->ctx, fh, 0, dst, size) == (int)size && crc32_of(dst, size) == crc)
+            if (put_raw(j, io, fh, 0, buf, idx, size, crc))
+            {
                 found |= BIT(idx);
+                file_loaded(j, idx);
+            }
         }
     }
     tmp_free(io, buf);
@@ -403,7 +447,7 @@ static s18_files_t scan_dir(const job_t *j, const s18_io_t *io, const char *dir,
      * by name, by their CRCs */
     for (int pass = 0; pass < 4 && (found & j->want) != j->want; pass++)
     {
-        if (pass == 3 && j->dest)
+        if (pass == 3 && j->put)
             break; /* loading: pass 2 read them all */
         for (int i = 0; i < sc.count && (found & j->want) != j->want; i++)
         {
@@ -416,7 +460,7 @@ static s18_files_t scan_dir(const job_t *j, const s18_io_t *io, const char *dir,
                 continue;
             if (c->is_zip)
                 found = load_zip(j, io, path, found);
-            else if (pass == 2 && !j->dest)
+            else if (pass == 2 && !j->put)
             {
                 const int idx = wanted_by_name(j, found, c->name, c->size);
                 if (idx < 0)
@@ -473,9 +517,13 @@ s18_files_t s18_probe(s18_set_id_t set, const s18_io_t *io, const char *dir)
 }
 
 s18_files_t s18_load_files(s18_set_id_t set, s18_files_t want, const s18_io_t *io, const char *dir,
-                               uint8_t *(*dest)(void *arg, int i), void *arg)
+                           s18_put_fn put, void *arg)
 {
-    job_t j = {&s18_sets[set], want, dest, arg};
+    job_t j = {&s18_sets[set], want, put, arg};
+    prog_done = prog_total = 0;
+    for (int i = 0; i < s18_sets[set].nfiles; i++)
+        if (want & BIT(i))
+            prog_total += s18_sets[set].files[i].size;
     return run(&j, io, dir);
 }
 

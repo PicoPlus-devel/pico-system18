@@ -4,10 +4,9 @@
  * devices/video/315_5313.cpp (license BSD-3-Clause, David Haywood).
  *
  * What System 18 uses of it: its interrupts are not wired (MAME's
- * vdp_*_callback_s18 do nothing), and Moonwalker never starts a DMA (the
- * host's phase 1 log: 0 commands with CD5 over 5000 frames), so neither is
- * emulated. The layer itself is drawn by the renderer (phase 2, from
- * gwenesis' line renderer); this file only keeps the memory it reads.
+ * vdp_*_callback_s18 do nothing), and none of the ten games starts a DMA (the
+ * host harness's summary: no command with CD5 in 9000 frames of attract mode
+ * or of play), so neither is emulated.
  *
  * VRAM (64 KB) is allocated once from the slow allocator (PSRAM on the
  * board, Frank: PSRAM wherever possible), the rest is small.
@@ -142,7 +141,7 @@ static void control_write(unsigned v)
         address = (uint16_t)((address & 0x3fff) | ((v & 3) << 14));
         pending = 0;
         if (code & 0x20)
-            s18_dbg_vdp_dma++; /* a DMA: not emulated (Moonwalker never starts one) */
+            s18_dbg_vdp_dma++; /* a DMA: not emulated (no game starts one) */
         return;
     }
     if ((v & 0xc000) == 0x8000)
@@ -203,7 +202,7 @@ unsigned s18_vdp_read(unsigned reg, int vblank, unsigned line)
 /* ---------------------------------------------------------------------------
  * The layer, a line at a time: MAME's render_spriteline_to_spritebuffer,
  * render_videoline_to_videobuffer and render_videobuffer_to_screenbuffer
- * without shadow/highlight (Moonwalker leaves it off) and without
+ * without shadow/highlight (every game leaves it off) and without
  * interlace. MAME draws the planes in blocks of 16 pixels, a partial tile,
  * a whole one and a partial one, each block with its own vertical scroll in
  * 2-cell mode; this does the same, so the scroll quirks match.
@@ -214,9 +213,34 @@ unsigned s18_vdp_read(unsigned reg, int vblank, unsigned line)
  * pixel.
  * ------------------------------------------------------------------------ */
 
-/* the line's low layers, high tiles and sprites (pen | colour << 4, the
- * sprites with 0x40 low or 0x80 high); written and read per pixel */
-static uint8_t S18_RAM_DATA lo[S18_W], hi[S18_W], spr[S18_W];
+/* The line's low layers, high tiles and sprites (pen | colour << 4, the
+ * sprites with 0x40 low or 0x80 high); written and read per pixel, or four
+ * at once. Some more at both sides, for tiles that are not whole on the
+ * screen. The line ends up in the first. */
+#define MARGIN 16
+static uint8_t S18_RAM_DATA __attribute__((aligned(4))) lo_[S18_W + 2 * MARGIN], hi_[S18_W + 2 * MARGIN],
+    spr_[S18_W + 2 * MARGIN];
+#define lo (lo_ + MARGIN)
+#define hi (hi_ + MARGIN)
+#define spr (spr_ + MARGIN)
+static uint8_t hi_used;  /* hi has been cleared for this line, and may have pixels */
+static int spr_x0 = S18_W, spr_x1; /* where spr is not clear (whole words) */
+const uint8_t *const s18_vdp_pixels = lo;
+
+/* not memset(), which lives in flash */
+static inline void clear_line(uint8_t *line)
+{
+    uint32_t *w = (uint32_t *)(line - MARGIN), *const end = w + (S18_W + 2 * MARGIN) / 4;
+    for (; w < end; w += 4)
+        w[0] = w[1] = w[2] = w[3] = 0;
+}
+
+static inline void use_hi(void)
+{
+    if (!hi_used)
+        clear_line(hi);
+    hi_used = 1;
+}
 
 static inline unsigned vram_word(unsigned waddr)
 {
@@ -287,69 +311,172 @@ static void S18_HOT(plane_line)(int which, unsigned base, int y, int hscroll, in
     }
 }
 
-/* the sprites crossing line y, into spr[]: MAME's list walk, with its
- * sprite masking and its pixel limit */
+/* a pattern's row as two words of 4 pens, a pen a byte and the leftmost in
+ * the lowest; w: the row's word in VRAM, as the CPU reads it */
+static inline uint32_t spread(uint32_t w, unsigned flip)
+{
+    w = (w | (w << 8)) & 0x00ff00ffu;
+    return (flip ? w | (w << 4) : (w >> 4) | (w << 8)) & 0x0f0f0f0fu;
+}
+
+static inline uint32_t pattern_word(unsigned code, unsigned row)
+{
+    return ((const uint32_t *)s18_vdp_vram)[(code & 0x7ffu) * 8 + row];
+}
+
+/* A whole line of cols columns, with one row of name table entries for all
+ * of it: whole tiles, four pixels at once. hscroll: to the right. Returns 0
+ * when it drew nothing, 2 when it covered the line, else 1. */
+static int S18_HOT(tiles_whole)(const uint16_t *entries, int hsize, unsigned vrow, int hscroll, int cols)
+{
+    const unsigned hm = (unsigned)hsize - 1;
+    const int part = 8 - (hscroll & 7); /* of the tile left of column 0: hidden */
+    int k = part == 8; /* all of it */
+    unsigned hc = (unsigned)(k - 1 - (hscroll >> 3));
+    uint32_t any = 0, solid = 2;
+    for (int x = 8 * k - part; k <= cols; k++, hc++, x += 8)
+    {
+        const unsigned e = entries[hc & hm], t = ((e & 0xff) << 8) | (e >> 8);
+        uint32_t w = pattern_word(t, (t & 0x1000) ? 7 - vrow : vrow);
+        if (!w)
+        {
+            solid = 0;
+            continue;
+        }
+        any = 1;
+        const unsigned flip = t & 0x0800;
+        const uint32_t col = ((t >> 13) & 3) * 0x10101010u;
+        const uint32_t holes = (w - 0x11111111u) & ~w & 0x88888888u; /* a pen 0 */
+        if (flip)
+            w = __builtin_bswap32(w);
+        const uint32_t a = spread(w & 0xffff, flip), b = spread(w >> 16, flip);
+        uint8_t *d = lo + x;
+        if (t & 0x8000)
+        {
+            use_hi();
+            d = hi + x;
+            solid = 0;
+        }
+        if (!holes)
+        {
+            S18_WORD(d) = a | col;
+            S18_WORD(d + 4) = b | col;
+            continue;
+        }
+        solid = 0;
+        S18_WORD(d) = s18_over4(a | col, a, S18_WORD(d));
+        S18_WORD(d + 4) = s18_over4(b | col, b, S18_WORD(d + 4));
+    }
+    return any ? (solid ? 2 : 1) : 0;
+}
+
+static inline const uint16_t *name_row(unsigned base, int row, int hsize)
+{
+    return (const uint16_t *)s18_vdp_vram + (((base >> 1) + (unsigned)(row * hsize)) & 0x7fff);
+}
+
+/* plane A or B (which 1), scrolling as a whole, without a window */
+static inline int plane_whole(int which, unsigned base, int y, int hscroll, int cols, int vsize, int hsize)
+{
+    const int vcolumn = (s18_vdp_vsram[which] + y) & (vsize * 8 - 1);
+    return tiles_whole(name_row(base, vcolumn >> 3, hsize), hsize, (unsigned)vcolumn & 7, hscroll, cols);
+}
+
+/* The picture's sprites, in the order of MAME's list walk: the same for
+ * every line, so made once (s18_vdp_begin). */
+typedef struct
+{
+    int16_t top;   /* its first line */
+    uint8_t lines; /* its height */
+    uint8_t n;     /* its place in the table */
+} vspr_t;
+static vspr_t S18_RAM_DATA vsprs[81];
+static int nvsprs;
+
+void S18_HOT(s18_vdp_begin)(void)
+{
+    const int h40 = s18_vdp_regs[12] & 1;
+    int n = 0;
+    nvsprs = 0;
+    for (int left = h40 ? 80 : 64; left >= 0; left--)
+    {
+        const unsigned w0 = sat[(n * 4) & 0x1ff], w1 = sat[(n * 4 + 1) & 0x1ff];
+        const int top = (int)(w0 & 0x1ff) - 128, lines = ((int)((w1 >> 8) & 3) + 1) * 8;
+        if (top < S18_H && top + lines > 0)
+        {
+            vspr_t *s = &vsprs[nvsprs++];
+            s->top = (int16_t)top;
+            s->lines = (uint8_t)lines;
+            s->n = (uint8_t)n;
+        }
+        n = (int)(w1 & 0x7f);
+        if (!n)
+            break;
+    }
+}
+
+/* the sprites crossing line y, into spr[]: with MAME's sprite masking and
+ * its pixel limit */
 static int S18_HOT(sprite_line)(int y, int width)
 {
     const int h40 = s18_vdp_regs[12] & 1;
-    int maxsprites = h40 ? 80 : 64;
-    int maxpixels = h40 ? 320 : 256;
+    int maxpixels = h40 ? 320 : 256; /* whole tiles */
     const unsigned base = h40 ? (s18_vdp_regs[5] & 0x7eu) << 9 : (s18_vdp_regs[5] & 0x7fu) << 9;
     int mask = 0, any = 0;
-    int n = 0;
-    unsigned link;
-    do
+    for (const vspr_t *s = vsprs, *const end = vsprs + nvsprs; s < end; s++)
     {
-        const unsigned w0 = sat[(n * 4) & 0x1ff], w1 = sat[(n * 4 + 1) & 0x1ff];
-        const int ypos = (int)(w0 & 0x1ff) - 128;
+        int yline = y - s->top;
+        if ((unsigned)yline >= s->lines)
+            continue;
+        const unsigned n = s->n, w1 = sat[(n * 4 + 1) & 0x1ff];
         const int height = (int)((w1 >> 8) & 3) + 1;
         const int wdt = (int)((w1 >> 10) & 3) + 1;
-        link = w1 & 0x7f;
-        if (ypos <= y && ypos + height * 8 > y)
+        const int xpos = (int)(vram_word((base >> 1) + n * 4 + 3) & 0x1ff);
+        const unsigned w2 = vram_word((base >> 1) + n * 4 + 2);
+        if (xpos == 0)
+            mask |= 1;
+        if (xpos > 0 && xpos < 0x40)
+            mask |= 2;
+        if (mask == 3)
+            return any;
+        const unsigned addr = w2 & 0x7ff, flip = w2 & 0x0800;
+        const uint32_t attr = (((w2 >> 9) & 0x30) | ((w2 & 0x8000) ? 0x80 : 0x40)) * 0x01010101u;
+        int ytile = yline >> 3;
+        yline &= 7;
+        if (w2 & 0x1000)
         {
-            const int xpos = (int)(vram_word((base >> 1) + (unsigned)n * 4 + 3) & 0x1ff);
-            const unsigned w2 = vram_word((base >> 1) + (unsigned)n * 4 + 2);
-            if (xpos == 0)
-                mask |= 1;
-            if (xpos > 0 && xpos < 0x40)
-                mask |= 2;
-            if (mask == 3)
-                return any;
-            const unsigned addr = w2 & 0x7ff;
-            const int xflip = (w2 >> 11) & 1, yflip = (w2 >> 12) & 1;
-            const uint8_t attr = (uint8_t)(((w2 >> 9) & 0x30) | ((w2 & 0x8000) ? 0x80 : 0x40));
-            int yline = y - ypos;
-            int ytile = yline >> 3;
-            yline &= 7;
-            if (yflip)
+            ytile = height - ytile - 1;
+            yline = 7 - yline;
+        }
+        for (int xt = 0; xt < wdt; xt++)
+        {
+            const int sx = ((xpos + xt * 8) & 0x1ff) - 128;
+            if (sx > -8 && sx < width)
             {
-                ytile = height - ytile - 1;
-                yline = 7 - yline;
-            }
-            for (int xt = 0; xt < wdt; xt++)
-            {
-                const int xtc = xflip ? wdt - xt - 1 : xt;
-                const uint32_t pw = pattern_row((addr + (unsigned)(xtc * height + ytile)) & 0x7ff, (unsigned)yline);
-                int xx = (xpos + xt * 8) & 0x1ff;
-                for (int i = 0; i < 8; i++)
+                uint32_t w = pattern_word(addr + (unsigned)((flip ? wdt - xt - 1 : xt) * height + ytile),
+                                          (unsigned)yline);
+                if (w)
                 {
-                    const unsigned sh = xflip ? 4u * (unsigned)i : 28u - 4u * (unsigned)i;
-                    const unsigned pen = (pw >> sh) & 15;
-                    const int sx = xx - 128;
-                    if (pen && sx >= 0 && sx < width && !spr[sx])
-                    {
-                        spr[sx] = (uint8_t)(pen | attr);
-                        any = 1;
-                    }
-                    xx = (xx + 1) & 0x1ff;
-                    if (--maxpixels == 0)
-                        return any;
+                    if (flip)
+                        w = __builtin_bswap32(w);
+                    const uint32_t a = spread(w & 0xffff, flip), b = spread(w >> 16, flip);
+                    /* under the sprites before it */
+                    uint8_t *d = spr + sx;
+                    const uint32_t d0 = S18_WORD(d), d1 = S18_WORD(d + 4);
+                    S18_WORD(d) = s18_over4(d0, d0, s18_over4(a | attr, a, 0));
+                    S18_WORD(d + 4) = s18_over4(d1, d1, s18_over4(b | attr, b, 0));
+                    any = 1;
+                    if (sx < spr_x0)
+                        spr_x0 = sx;
+                    if (sx + 8 > spr_x1)
+                        spr_x1 = sx + 8;
                 }
             }
+            maxpixels -= 8;
+            if (maxpixels <= 0)
+                return any;
         }
-        n = (int)link;
-        maxsprites--;
-    } while (maxsprites >= 0 && link != 0);
+    }
     return any;
 }
 
@@ -408,7 +535,20 @@ static int S18_HOT(plane_zero)(int which, unsigned base, int y, int c0, int c1, 
     return 1;
 }
 
-int S18_HOT(s18_vdp_line)(int y, uint8_t *out)
+uint16_t s18_vdp_hold[2];
+uint8_t s18_vdp_held;
+
+int s18_vdp_hscroll(uint16_t hs[2])
+{
+    if (!s18_vdp_vram || (s18_vdp_regs[11] & 3))
+        return 0;
+    const unsigned base = (s18_vdp_regs[13] & 0x3fu) << 9;
+    hs[0] = (uint16_t)vram_word(base);
+    hs[1] = (uint16_t)vram_word(base + 1);
+    return 1;
+}
+
+int S18_HOT(s18_vdp_line)(int y)
 {
     const uint8_t *r = s18_vdp_regs;
     if (!s18_vdp_vram || !(r[1] & 0x40) || (r[0] & 1))
@@ -489,20 +629,25 @@ int S18_HOT(s18_vdp_line)(int y, uint8_t *out)
     const int draw_w = wc0 < wc1 && !vram_blank(base_w + (unsigned)((y & (window_vsize * 8 - 1)) >> 3) *
                                                              (unsigned)window_hsize * 2,
                                                          (unsigned)window_hsize * 2);
-    memset(spr, 0, (size_t)width);
+    for (int x = spr_x0; x < spr_x1; x += 4)
+        S18_WORD(spr + x) = 0;
+    spr_x0 = S18_W;
+    spr_x1 = 0;
+    hi_used = 0;
+    const int any_spr = sprite_line(y, width);
     if (!draw_a && !draw_b && !draw_w)
     {
         /* the sprites alone, over nothing */
-        if (!sprite_line(y, width))
+        if (!any_spr)
             return 0;
-        for (int x = 0; x < width; x++)
-            out[x] = spr[x] & 0x3f;
+        for (int x = 0; x < S18_W; x += 4)
+            S18_WORD(lo + x) = S18_WORD(spr + x) & 0x3f3f3f3fu;
         if (width < S18_W)
-            memset(out + width, 0, (size_t)(S18_W - width));
+            for (int x = width; x < S18_W; x += 4)
+                S18_WORD(lo + x) = 0;
         return 1;
     }
-    memset(lo, 0, (size_t)width);
-    memset(hi, 0, (size_t)width);
+    clear_line(lo);
 
     /* the horizontal scroll */
     const unsigned hsbase = (r[13] & 0x3fu) << 9; /* in words */
@@ -513,41 +658,59 @@ int S18_HOT(s18_vdp_line)(int y, uint8_t *out)
     case 2: hsoff = (unsigned)(y & ~7) * 2; break;
     case 3: hsoff = (unsigned)y * 2; break;
     }
-    const int hscroll_a = (int)vram_word(hsbase + hsoff), hscroll_b = (int)vram_word(hsbase + hsoff + 1);
+    const int hscroll_a = s18_vdp_held ? s18_vdp_hold[0] : (int)vram_word(hsbase + hsoff);
+    const int hscroll_b = s18_vdp_held ? s18_vdp_hold[1] : (int)vram_word(hsbase + hsoff + 1);
 
     /* plane B, then plane A and the window */
-    if (draw_b)
-        plane_line(1, base_b, y, hscroll_b, 0, numcolumns / 2, vsize, hsize, 0);
-    for (int c = draw_w ? wc0 / 16 : wc1 / 16; c < wc1 / 16; c++)
+    int any = 0;
+    const int window = wc0 == 0 && wc1 == width; /* all of the line */
+    if (!((r[11] >> 2) & 1) && ((nc0 == 0 && nc1 == width) || window))
     {
-        const int vcolumn = y & (window_vsize * 8 - 1);
-        for (int k = 0; k < 2; k++)
-        {
-            const unsigned tb = (base_w >> 1) + (unsigned)((vcolumn >> 3) * window_hsize) +
-                                (unsigned)((c * 2 + k) & (window_hsize - 1));
-            tile_pixels(vram_word(tb), (unsigned)(vcolumn & 7), 0, 8, c * 16 + k * 8);
-        }
+        if (draw_b)
+            any = plane_whole(1, base_b, y, hscroll_b, numcolumns, vsize, hsize);
+        if (draw_w)
+            any |= tiles_whole(name_row(base_w, (y >> 3) & (window_vsize - 1), window_hsize), window_hsize,
+                               (unsigned)y & 7, 0, numcolumns);
+        if (draw_a)
+            any |= plane_whole(0, base_a, y, hscroll_a, numcolumns, vsize, hsize);
     }
-    if (draw_a)
-        plane_line(0, base_a, y, hscroll_a, nc0 / 16, nc1 / 16, vsize, hsize, bug);
-    sprite_line(y, width);
+    else
+    {
+        any = 1;
+        use_hi();
+        if (draw_b)
+            plane_line(1, base_b, y, hscroll_b, 0, numcolumns / 2, vsize, hsize, 0);
+        for (int c = draw_w ? wc0 / 16 : wc1 / 16; c < wc1 / 16; c++)
+        {
+            const int vcolumn = y & (window_vsize * 8 - 1);
+            for (int k = 0; k < 2; k++)
+            {
+                const unsigned tb = (base_w >> 1) + (unsigned)((vcolumn >> 3) * window_hsize) +
+                                    (unsigned)((c * 2 + k) & (window_hsize - 1));
+                tile_pixels(vram_word(tb), (unsigned)(vcolumn & 7), 0, 8, c * 16 + k * 8);
+            }
+        }
+        if (draw_a)
+            plane_line(0, base_a, y, hscroll_a, nc0 / 16, nc1 / 16, vsize, hsize, bug);
+    }
 
     /* the mix: low planes, low sprites, high tiles, high sprites */
-    int any = 0;
-    for (int x = 0; x < width; x++)
-    {
-        const uint8_t s = spr[x];
-        uint8_t v = lo[x];
-        if (s & 0x40)
-            v = s & 0x3f;
-        if (hi[x])
-            v = hi[x];
-        if (s & 0x80)
-            v = s & 0x3f;
-        out[x] = v;
-        any |= v;
-    }
+    if (any_spr || hi_used)
+        for (int x = hi_used ? 0 : spr_x0 & ~3, x1 = hi_used ? width : spr_x1; x < x1; x += 4)
+        {
+            const uint32_t s = S18_WORD(spr + x), h = hi_used ? S18_WORD(hi + x) : 0;
+            if (!(s | h))
+                continue;
+            const uint32_t pens = s & 0x3f3f3f3fu;
+            uint32_t v = s18_over4(pens, s & 0x40404040u, S18_WORD(lo + x));
+            v = s18_over4(h, h, v);
+            S18_WORD(lo + x) = s18_over4(pens, s & 0x80808080u, v);
+        }
     if (width < S18_W)
-        memset(out + width, 0, (size_t)(S18_W - width));
-    return any != 0;
+    {
+        for (int x = width; x < S18_W; x += 4)
+            S18_WORD(lo + x) = 0;
+        any &= 1;
+    }
+    return any & 2 ? 2 : any || any_spr;
 }

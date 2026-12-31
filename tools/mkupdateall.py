@@ -4,9 +4,8 @@
 s18/s18_sets.c is the single source of truth for the ROM sets: the folders,
 the MAME sets, their versions in the order they are preferred, and the files
 with their sizes and CRC32s. updateAll installs one version of each game, the
-first: Golden Axe set 6 (goldnaxe), Aurail set 3 (aurail), Altered Beast set 8
-(altbeast) and Wonder Boy III set 6 (wb3), parents in MAME, and Dynamite Dux
-set 1 (ddux1) and SDI on System 16B (sdib), clones in MAME, taken from the
+first: Shadow Dancer (shdancer) and Hammer Away (hamaway), parents in MAME, and
+the decrypted clones of the others (mwalkd, astorm3d, ...), taken from the
 parent's zip (a merged set) or from their own with the parent's (split sets).
 
 From pico-tmnt's tools/mkupdateall.py (from pico-rastan's, pico-contra's,
@@ -43,7 +42,7 @@ def parse_sets(path):
         tables[m.group(1)] = [
             (name, int(crc, 16), int(size, 16), var.strip()) for name, crc, size, var in
             re.findall(r'\{"([^"]+)", 0x([0-9a-fA-F]{8}), 0x([0-9a-fA-F]+), \w+, (?:0x)?[0-9a-fA-F]+, '
-                       r'(?:0x)?[0-9a-fA-F]+, ([^}]+)\}',
+                       r'([^}]+)\}',
                        m.group(2))]
     # a file's versions, as s18_variant_files() reads them: 0 for every
     # version, else bit v for version v

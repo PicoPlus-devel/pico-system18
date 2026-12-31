@@ -61,13 +61,14 @@ enum
     S18_PG_PALETTE,
     S18_PG_IO,         /* the 315-5296 I/O chip, the special ports, the VDP mixing latch */
     S18_PG_VDP,        /* the 315-5313 VDP's ports */
+    S18_PG_BANKS,      /* writes set the tile and sprite banks (reads are ROM) */
     S18_PG_NONE        /* nothing: writes ignored */
 };
 
 /* A frame's replies of the sound board (port c0), at the main CPU's cycles
  * of the frame. */
 #define S18_REPLY_SLOTS 4 /* more than S18_REPLY_DELAY */
-#define S18_MAX_REPLIES 8 /* Moonwalker: at most 2 a frame */
+#define S18_MAX_REPLIES 8 /* Moonwalker: at most 2 a frame; the other games none */
 typedef struct
 {
     uint32_t frame; /* the frame these are of; UINT32_MAX: none */
@@ -108,7 +109,8 @@ typedef struct
     uint8_t io_cnt;
 
     /* the video */
-    uint8_t tile_bank[8];      /* tile banks of 1024 (banksize 0x400), from port H */
+    uint32_t tile_base[8];     /* tile banks of 1024: the part's first tile of each */
+    uint8_t sprite_bank[16];   /* the sprite chip's banks of 128 KB; 255: none */
     uint8_t vdp_enable;        /* CNT2 */
     uint8_t vdp_mixing;        /* the latch at 0x2000 of the I/O region */
     uint8_t grayscale;         /* port D b6 low (MAME stores it, nothing draws it) */
@@ -118,6 +120,8 @@ typedef struct
     uint8_t palette_dirty;
 
     uint8_t dsw[S18_DIP_PORTS];
+    uint8_t controls; /* s18_controls_t */
+    uint8_t coin1; /* coin 1's bit at the SERVICE port */
     uint32_t inputs;
 
     s18_event_t events[S18_MAX_EVENTS];
@@ -143,6 +147,44 @@ uint32_t s18_main_cycle_now(void);
 /* s18_video.c */
 void s18_video_init(void);
 void s18_video_reset(void);
+/* the tile and sprite banks as at power-on */
+void s18_video_reset_banks(void);
+
+/* s18_controls.c: the guns and the trackballs. Their inputs of a frame, the
+ * I/O region's 3000-3fff (reads: 0 where nothing answers), the sights over a
+ * finished row. */
+void s18_controls_reset(void);
+void s18_controls_frame(uint32_t inputs);
+int s18_controls_read(unsigned offset, unsigned *v);
+void s18_controls_write(unsigned offset, unsigned v);
+void s18_controls_row(uint16_t *d, int y);
+
+/* s18_guard.c (its other functions are in s18.h) */
+int s18_guard_alloc(s18_alloc_fn slow);
+/* before the frame's sprite list, colours and layers are taken */
+void s18_guard_begin(void);
+/* What a flash can come from. The drawing asks s18_guard_hold() for the value
+ * to show: the machine's v, or while the thing flashes one that stays. */
+enum
+{
+    S18_HOLD_PAL = 0,                          /* the palette, as RGB555 */
+    S18_HOLD_CRAM = S18_HOLD_PAL + 2048,       /* the VDP's */
+    S18_HOLD_PAGE = S18_HOLD_CRAM + 64,        /* the tilemaps' page registers */
+    S18_HOLD_HSCROLL = S18_HOLD_PAGE + 4,      /* the VDP's planes, scrolled as a whole */
+    S18_HOLD_TEXT = S18_HOLD_HSCROLL + 2,      /* the tile that fills the text layer, or 0 */
+    S18_HOLDS
+};
+uint16_t s18_guard_hold(int item, uint16_t v);
+int s18_guard_held(int item);             /* it is being held */
+int s18_guard_holds(int first, int count); /* one of these is (or a neighbour in the same 32) */
+int s18_guard_fresh(void);                /* it knows no value yet: ask for all of them */
+/* the text layer's visible rows to draw (S18_H / 8 rows of 64), for the
+ * machine's, which one tile fills (or 0) */
+#define S18_TEXT_WORDS (S18_H / 8 * 64)
+const uint16_t *s18_guard_text(const uint16_t *cells_now, uint16_t fill);
+
+/* one of the 8 tile banks: 1024 tiles of the region from bank * 1024 on */
+void s18_video_tile_bank(int i, unsigned bank);
 /* line 261: the tilemaps' scroll and page registers */
 void s18_video_latch(void);
 /* at the start: which tiles are empty */

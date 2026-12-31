@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 #define S18_M68K_NHANDLERS 1968
-#define S18_M68K_NHOT 130
+#define S18_M68K_NHOT 166
 extern void (*s18_m68k_fn[S18_M68K_NHANDLERS])(void);
 extern uint8_t s18_m68k_cyc[S18_M68K_NHANDLERS];
 extern const uint16_t s18_m68k_index[0x10000];

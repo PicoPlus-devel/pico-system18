@@ -4,8 +4,8 @@
 # Builds picoSystem18 for every supported hardware configuration, in Release.
 # Binaries are copied to the releases folder.
 #
-# RP2350 with HSTX video output only (the board runs at 384 MHz; the game needs PSRAM): configurations
-# 2, 8, 13, 14, 15, 17, 18 and 19, as pico-namcos1.
+# RP2350 boards with HSTX video output and PSRAM (the board runs at 384 MHz; the game needs PSRAM):
+# configurations 2, 5, 8, 13, 14, 15, 17, 18 and 19. 19 is the Fruit Jam with the Touch Deck LCD.
 # ====================================================================================
 cd `dirname $0` || exit 1
 [ -d releases ] && rm -rf releases
@@ -17,7 +17,7 @@ then
 	echo "Please install picotool from https://github.com/raspberrypi/picotool.git"
 	exit 1
 fi
-HWCONFIGS="2 8 13 14 15 17 18 19"
+HWCONFIGS="2 5 8 13 14 15 17 18 19"
 for HWCONFIG in $HWCONFIGS
 do
 	./bld.sh -c $HWCONFIG -2 || exit 1

@@ -1,7 +1,17 @@
 # The pictures of the game carousel, one line per set in the order of
 # s18_sets (s18/s18.h): the title screen of each game, from the frames
 # tools/carousel_frames.sh takes. The frame is the 320x240 canvas with the
-# 320x224 picture in its middle (rows 8-231).
+# 320x224 picture in its middle (rows 8-231); for a vertical game the 240x320
+# canvas with the upright picture in its middle (columns 8-231).
 #
 # name     frame                      x0  y0   x1   y1  [vertical]
-mwalk      mwalk/frame_01620.ppm       0   8  320  232
+mwalk      mwalk/frame_01620.ppm        0   8  320  232
+shdancer   shdancer/frame_00600.ppm     0   8  320  232
+astorm     astorm/frame_06000.ppm       0   8  320  232
+bloxeed    bloxeed/frame_00720.ppm      0   8  320  232
+cltchitr   cltchitr/frame_00960.ppm     0   8  320  232
+ddcrew     ddcrew/frame_01560.ppm       0   8  320  232
+desertbr   desertbr/frame_00840.ppm     8   0  232  320  vertical
+hamaway    hamaway/frame_00600.ppm      8   0  232  320  vertical
+lghost     lghost/frame_00240.ppm       0   8  320  232
+wwallyj    wwallyj/frame_01200.ppm      0   8  320  232

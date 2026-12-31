@@ -7,11 +7,13 @@
  * The 315-5195 sits between the 68000 and everything else. The game
  * programs it through its registers (the low byte of any address nothing
  * else answers): 8 regions, each at a base and of a size it sets (64 KB to
- * 2 MB), which the board wires to (MAME's segas18_state::memory_mapper, ROM
- * board 171-5874):
+ * 2 MB), which the board wires to (MAME's segas18_state::memory_mapper; the
+ * ROM board decides about the first three):
  *   0  the first ROM, 512 KB
- *   1  the second ROM, 512 KB (none on Moonwalker)
- *   2  the VDP's ports
+ *   1  the second ROM, 512 KB (171-5874, none on Moonwalker; 171-5987 and
+ *      837-7525, where writes set the tile and sprite banks), or the VDP's
+ *      ports (Shadow Dancer's board)
+ *   2  the VDP's ports, or nothing (Shadow Dancer's)
  *   3  the work RAM, 16 KB
  *   4  the sprite RAM, 2 KB
  *   5  the tile RAM, 64 KB, then the text RAM, 4 KB
@@ -54,12 +56,11 @@ static const uint16_t zero_page[2048];
 
 /* The 4 KB pages of the program ROM kept in SRAM, by their offset in the
  * ROM, in order of how much they are read (the host harness's --profile).
- * Moonwalker's are not measured yet (phase 4). */
+ * None: the games' programs are spread over too many pages (the four most run
+ * hold 73% of Alien Storm's instructions), and the sound board needs the room. */
 #define NHOT_MAX 8
-static const uint8_t hot_pages[S18_SET_COUNT][NHOT_MAX] = {
-    [S18_SET_MWALK] = {0},
-};
-static const uint8_t nhot[S18_SET_COUNT] = {[S18_SET_MWALK] = 0};
+static const uint8_t hot_pages[S18_SET_COUNT][NHOT_MAX] = {{0}};
+static const uint8_t nhot[S18_SET_COUNT] = {0};
 static uint16_t *hot_copy[128]; /* by ROM offset / 4 KB: the SRAM copy, or NULL */
 
 #if S18_FRAME_STATS
@@ -129,14 +130,19 @@ static const uint16_t *rom_words(void)
     return (const uint16_t *)m.part[S18_P_MAIN];
 }
 
+static uint32_t region_mask(int index)
+{
+    static const uint32_t size_masks[4] = {0x00ffff, 0x01ffff, 0x07ffff, 0x1fffff};
+    return size_masks[m.mapper[0x10 + 2 * index] & 3];
+}
+
 /* MAME's compute_region and install with mirroring, a 64 KB page at a time:
  * `length` bytes at `offset` of region `index`, mirrored where `mirror` has
- * bits, reached through `base` words (RAM, ROM) or none (a handler). */
+ * bits, reached through `base` words (RAM) or none (a handler). */
 static void install(int index, uint32_t offset, uint32_t length, uint32_t mirror, const uint16_t *base,
                     uint32_t base_size, int rtype, int wtype, int writable)
 {
-    static const uint32_t size_masks[4] = {0x00ffff, 0x01ffff, 0x07ffff, 0x1fffff};
-    const uint32_t size_mask = size_masks[m.mapper[0x10 + 2 * index] & 3];
+    const uint32_t size_mask = region_mask(index);
     const uint32_t rbase = ((uint32_t)m.mapper[0x11 + 2 * index] << 16) & ~size_mask;
     const uint32_t mir = mirror & size_mask;
     const uint32_t s0 = offset & size_mask;
@@ -161,7 +167,7 @@ static void install(int index, uint32_t offset, uint32_t length, uint32_t mirror
             mask = length - 1;
         }
         if (base && off >= base_size)
-            continue; /* past the end of the ROM: what was there stays */
+            continue;
         if (rtype >= 0)
         {
             s18_rd[page].type = (uint8_t)rtype;
@@ -177,12 +183,41 @@ static void install(int index, uint32_t offset, uint32_t length, uint32_t mirror
     }
 }
 
-static void install_rom(int index, uint32_t offset, uint32_t length, uint32_t mirror, uint32_t rgnoffset)
+/* the 64 KB of the program at `ofs` of its region, or NULL past its end */
+static const uint16_t *rom_page(uint32_t ofs)
 {
-    const uint32_t size = m.part_size[S18_P_MAIN];
-    if (rgnoffset >= size)
-        return;
-    install(index, offset, length, mirror, rom_words() + rgnoffset / 2, size - rgnoffset, S18_PG_ROM, S18_PG_NONE, 0);
+    const int page = (int)(ofs >> 16);
+    if (page >= s18_banks((s18_set_id_t)m.set, m.variant, S18_BANKS_MAIN, NULL))
+        return NULL;
+    const uint8_t *map = s18_sets[m.set].bank_map[S18_BANKS_MAIN];
+    return rom_words() + (map ? map[page] : page) * 0x8000;
+}
+
+/* MAME's map_as_rom: `length` bytes (64 KB or more) of the program from
+ * rgnoffset on; what a write does there (wtype) is the ROM board's, also
+ * past the end of the ROM (Wally sets its banks there), where a read finds
+ * what was there. */
+static void install_rom(int index, uint32_t length, uint32_t mirror, uint32_t rgnoffset, int wtype)
+{
+    const uint32_t size_mask = region_mask(index);
+    const uint32_t rbase = ((uint32_t)m.mapper[0x11 + 2 * index] << 16) & ~size_mask;
+    for (uint32_t wo = 0; wo <= size_mask; wo += 0x10000)
+    {
+        const uint32_t off = wo & ~(mirror & size_mask);
+        if (off >= length)
+            continue;
+        const uint16_t *ptr = rom_page(rgnoffset + off);
+        const uint32_t page = ((rbase + wo) >> 16) & 0xff;
+        if (ptr)
+        {
+            s18_rd[page].type = S18_PG_ROM;
+            s18_rd[page].ptr = ptr;
+            s18_rd[page].mask = 0xffff;
+        }
+        s18_wr[page].type = (uint8_t)wtype;
+        s18_wr[page].ptr = NULL;
+        s18_wr[page].mask = 0xffff;
+    }
 }
 
 static void install_ram(int index, uint32_t offset, uint32_t length, uint32_t mirror, uint16_t *ram, int type)
@@ -196,9 +231,13 @@ static void install_ram(int index, uint32_t offset, uint32_t length, uint32_t mi
     }
 }
 
-/* MAME's segas18_state::memory_mapper, ROM board 171-5874 */
+/* MAME's segas18_state::memory_mapper */
 static void map_region(int index)
 {
+    /* each half of the program: 512 KB, or 1 MB on a board with more (Desert
+     * Breaker) */
+    const uint32_t half =
+        s18_banks((s18_set_id_t)m.set, m.variant, S18_BANKS_MAIN, NULL) > 16 ? 0x100000 : 0x80000;
     switch (index)
     {
     case 7: /* 16 KB of I/O: the 315-5296, the special ports, the VDP mixing */
@@ -217,14 +256,21 @@ static void map_region(int index)
     case 3: /* 16 KB of work RAM */
         install_ram(index, 0, sizeof(m.workram), ~(uint32_t)(sizeof(m.workram) - 1), m.workram, S18_PG_RAM);
         break;
-    case 2: /* the VDP's ports */
-        install(index, 0, 0x10, 0xfffff0, NULL, 0, S18_PG_VDP, S18_PG_VDP, 0);
+    case 2: /* the VDP's ports; nothing on Shadow Dancer's board */
+        if (m.romboard != S18_ROMBOARD_SHADOW)
+            install(index, 0, 0x10, 0xfffff0, NULL, 0, S18_PG_VDP, S18_PG_VDP, 0);
         break;
-    case 1: /* the second 512 KB of the program (none on Moonwalker) */
-        install_rom(index, 0, 0x80000, 0xf80000, 0x80000);
+    case 1: /* the second half of the program (none on Moonwalker), where
+             * writes set the tile and sprite banks on the newer ROM boards,
+             * or the VDP's ports */
+        if (m.romboard == S18_ROMBOARD_SHADOW)
+            install(index, 0, 0x10, 0xfffff0, NULL, 0, S18_PG_VDP, S18_PG_VDP, 0);
+        else
+            install_rom(index, half, ~(half - 1) & 0xffffff, half,
+                        m.romboard == S18_ROMBOARD_5874 ? S18_PG_NONE : S18_PG_BANKS);
         break;
     case 0:
-        install_rom(index, 0, 0x80000, 0xf80000, 0);
+        install_rom(index, half, ~(half - 1) & 0xffffff, 0, S18_PG_NONE);
         break;
     }
 }
@@ -422,14 +468,36 @@ static uint8_t player_port(uint32_t p)
     return (uint8_t)~v;
 }
 
-/* SERVICE: b0 coin 1, b1 coin 2, b2 test, b3 service, b4 start 1, b5 start
- * 2 (Moonwalker with a common coin chute: b7 unused) */
-uint8_t S18_HOT(s18_service_port)(void)
+/* Wally's one button */
+#define BALL_BUTTONS (S18_IN_B1 | S18_IN_B2 | S18_IN_B3)
+
+/* Laser Ghost's guns, all on the first port: b0 the left gun's trigger, b1 its
+ * special weapon, b2 and b3 the middle gun's */
+static uint8_t guns_port(void)
 {
     const uint32_t in = m.inputs;
     uint8_t v = 0;
-    if (in & S18_IN_COIN1)
+    if (in & (S18_IN_B1 | S18_IN_START1))
         v |= 0x01;
+    if (in & (S18_IN_B2 | S18_IN_B3))
+        v |= 0x02;
+    if (in & (S18_IN_P2(S18_IN_B1) | S18_IN_START2))
+        v |= 0x04;
+    if (in & S18_IN_P2(S18_IN_B2 | S18_IN_B3))
+        v |= 0x08;
+    return (uint8_t)~v;
+}
+
+/* SERVICE: b0 coin 1 (b7 on the cabinets for three players), b1 coin 2, b2
+ * test, b3 service, b4 start 1, b5 start 2 */
+uint8_t S18_HOT(s18_service_port)(void)
+{
+    /* a game played with guns has no start buttons (the switches there give
+     * free credits): START pulls the trigger */
+    const uint32_t in = m.controls == S18_CTL_GUN ? m.inputs & ~(S18_IN_START1 | S18_IN_START2) : m.inputs;
+    uint8_t v = 0;
+    if (in & S18_IN_COIN1)
+        v |= m.coin1;
     if (in & S18_IN_COIN2)
         v |= 0x02;
     if (in & S18_IN_SERVICE)
@@ -457,8 +525,16 @@ static uint8_t io_port_in(int port)
     switch (port)
     {
     case 0:
+        if (m.controls == S18_CTL_GUN)
+            return guns_port();
+        if (m.controls == S18_CTL_BALL)
+            return (m.inputs & BALL_BUTTONS) ? 0xfe : 0xff;
         return player_port(m.inputs & 0x7f);
     case 1:
+        if (m.controls == S18_CTL_GUN)
+            return 0xff;
+        if (m.controls == S18_CTL_BALL)
+            return ((m.inputs >> 8) & BALL_BUTTONS) ? 0xfe : 0xff;
         return player_port((m.inputs >> 8) & 0x7f);
     case 4:
         return s18_service_port();
@@ -479,15 +555,49 @@ static void io_port_out(int port, uint8_t data)
         m.grayscale = (data & 0x40) ? 0 : 1;
         m.flip = (data & 0x20) ? 1 : 0;
     }
-    else if (port == 7)
+    else if (port == 7 && (m.romboard == S18_ROMBOARD_5874 || m.romboard == S18_ROMBOARD_SHADOW))
     {
         /* the tile banks of 1024: banks 0-3 from the low nibble, 4-7 from
          * the high one */
         for (int i = 0; i < 4; i++)
         {
-            m.tile_bank[i] = (uint8_t)((data & 0xf) * 4 + i);
-            m.tile_bank[4 + i] = (uint8_t)(((data >> 4) & 0xf) * 4 + i);
+            s18_video_tile_bank(i, (data & 0xf) * 4 + i);
+            s18_video_tile_bank(4 + i, ((data >> 4) & 0xf) * 4 + i);
         }
+    }
+}
+
+/* A write to region 1 of the newer ROM boards (the word of 16): MAME's
+ * rom_5987_bank_w and rom_837_7525_bank_w. */
+static void banks_write(unsigned offset, unsigned v, unsigned mask)
+{
+    if (!(mask & 0xff))
+        return;
+    offset &= 0xf;
+    v &= 0xff;
+    if (m.romboard == S18_ROMBOARD_7525)
+    {
+        /* the tiles; the sprites have no banks */
+        if (offset < 8)
+        {
+            v &= 0x9f;
+            if (v & 0x80)
+                v += 0x20;
+            s18_video_tile_bank((int)offset, v & 0x3f);
+        }
+        return;
+    }
+    if (offset < 8)
+        s18_video_tile_bank((int)offset, v);
+    else
+    {
+        /* the sprites, two banks of 128 KB at a time; outside the ROM none:
+         * 255, of which MAME's 8 bits keep 254 and 255 for the two */
+        const unsigned nbanks = (unsigned)s18_banks((s18_set_id_t)m.set, m.variant, S18_BANKS_SPRITES, NULL) / 4;
+        if (v >= nbanks)
+            v = 255;
+        m.sprite_bank[(offset - 8) * 2] = (uint8_t)(v * 2);
+        m.sprite_bank[(offset - 8) * 2 + 1] = (uint8_t)(v * 2 + 1);
     }
 }
 
@@ -573,6 +683,12 @@ static unsigned io_read(unsigned offset)
     case 0x1000: /* the special ports: SERVICE, COINAGE */
         return (offset & 1) ? m.dsw[S18_DIP_DSW1] : s18_service_port();
     }
+    /* what a game adds at 3000-3fff */
+    unsigned v;
+    if (s18_controls_read(offset, &v))
+        return v;
+    if (m.romboard == S18_ROMBOARD_5987 && offset >= 0x1810 && offset <= 0x1812 && m.set == S18_SET_DDCREW)
+        return 0xff; /* D. D. Crew for four players: an I8255 with the third and the fourth, not played */
     return open_bus();
 }
 
@@ -592,6 +708,9 @@ static void io_write(unsigned offset, unsigned v, unsigned mask)
             s18_dbg[S18_DBG_MIX_WRITES]++;
         m.vdp_mixing = (uint8_t)v;
         s18_dbg[S18_DBG_MIX_LAST] = m.vdp_mixing;
+        break;
+    default:
+        s18_controls_write(offset, v);
         break;
     }
 }
@@ -666,6 +785,41 @@ unsigned S18_HOT(s18_m68k_read8_slow)(unsigned a)
     return r;
 }
 
+/* Shadow Dancer: while stage 2-4's locomotive takes hits, the game loads its
+ * palettes in turn with its own colours, gray, all yellow and all black, at up
+ * to 20 flashes a second over up to half the picture. Its vblank routine
+ * copies them from the ROM in two loops, one for the tiles' palettes (A5:
+ * past the 6 bytes of the block's descriptor) and one for the sprites' (A4:
+ * past the long just read). Where the player turned the flashes off, the
+ * yellow and the black ones are not written: the locomotive stays gray or
+ * its own colour. Nothing else of the game changes. */
+typedef struct
+{
+    uint16_t tile_loop, sprite_loop; /* the PCs of the loops' writes: one; 7 moves of 2 bytes */
+    uint32_t desc;    /* the descriptors of the yellow and the black block, 6 bytes each */
+    uint32_t sprites; /* the sprites' yellow and black palette, 28 bytes each */
+} boss_flash_t;
+
+static const boss_flash_t boss_flash[] = {
+    {0x27f0, 0x282c, 0x2980a, 0x2b0a6}, /* shdancer */
+    {0x27ea, 0x2826, 0x296b6, 0x2af52}, /* shdancer1 */
+    {0x27ea, 0x2826, 0x297b8, 0x2b054}, /* shdancerj */
+};
+
+static int is_boss_flash(void)
+{
+    const boss_flash_t *f = &boss_flash[m.variant];
+    const uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC);
+    if (pc == f->tile_loop)
+    {
+        const uint32_t d = m68k_get_reg(NULL, M68K_REG_A5) - 6;
+        return d == f->desc || d == f->desc + 6;
+    }
+    if (pc >= f->sprite_loop && pc < f->sprite_loop + 14u)
+        return m68k_get_reg(NULL, M68K_REG_A4) - 4 - f->sprites < 56;
+    return 0;
+}
+
 /* a write of 16 bits or 8 (mask: the byte lanes, 0xff00 the high one) */
 static void S18_HOT(write_slow)(unsigned a, unsigned v, unsigned mask)
 {
@@ -674,6 +828,8 @@ static void S18_HOT(write_slow)(unsigned a, unsigned v, unsigned mask)
     {
     case S18_PG_PALETTE:
     {
+        if ((m.dsw[S18_DIP_OPTS] & S18_OPT_NO_BOSS_FLASH) && m.set == S18_SET_SHDANCER && is_boss_flash())
+            break;
         uint16_t *p = &m.palram[(a & 0xfff) >> 1];
         combine(p, v, mask);
         m.palette_dirty = 1;
@@ -686,6 +842,10 @@ static void S18_HOT(write_slow)(unsigned a, unsigned v, unsigned mask)
     case S18_PG_VDP:
         s18_m68k_changes++;
         vdp_write((a & 0xf) >> 1, v, mask);
+        break;
+    case S18_PG_BANKS:
+        s18_m68k_changes++;
+        banks_write((a & 0x1f) >> 1, v, mask);
         break;
     case S18_PG_MAPPER:
         if (mask & 0xff)
@@ -741,7 +901,7 @@ void s18_init(s18_fmt_t fmt, int samplerate)
 
 int s18_alloc(s18_alloc_fn fast, s18_alloc_fn slow)
 {
-    return s18_vdp_alloc(slow) && s18_sound_alloc(fast, slow);
+    return s18_vdp_alloc(slow) && s18_sound_alloc(fast, slow) && s18_guard_alloc(slow);
 }
 
 int s18_start(s18_set_id_t set, int variant, const uint8_t *const *parts, const uint32_t *part_sizes,
@@ -757,6 +917,8 @@ int s18_start(s18_set_id_t set, int variant, const uint8_t *const *parts, const 
         m.part_size[p] = part_sizes[p];
     }
     m.romboard = s18_sets[set].variant_board[variant];
+    m.controls = s18_sets[set].controls;
+    m.coin1 = s18_sets[set].variant_coin1[variant] ? s18_sets[set].variant_coin1[variant] : 0x01;
     m.has_mcu = s18_sets[set].variant_mcu[variant] == 1 && parts[S18_P_MCU];
 
     /* the hottest pages of the program ROM, copied into SRAM */
@@ -838,6 +1000,9 @@ void s18_reset(void)
     m.from_sound = 0;
     m.vdp_enable = 0;
     m.vdp_mixing = 0;
+    s18_video_reset_banks();
+    s18_controls_reset();
+    s18_guard_reset();
     io5296_reset();
     s18_vdp_reset();
     memset(m.latched_page, 0, sizeof(m.latched_page));
@@ -934,6 +1099,7 @@ void S18_HOT(s18_run_frame)(uint32_t inputs)
     if (m.set < 0)
         return;
     m.inputs = inputs;
+    s18_controls_frame(inputs);
     m.nevents = 0;
     S18_PROF_START(t0);
 

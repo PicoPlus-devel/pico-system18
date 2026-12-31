@@ -34,7 +34,10 @@
  *   --dumpram F    write the RAM, video RAM and palette at the end of frame
  *                  F (outdir/ram_F_*.bin)
  *   --dsw1 N       the DIP switches of DSW1, instead of the set's default
- *   --dsw2 N, --dsw3 N  the same for DSW2 and DSW3 (N in decimal or 0x hex)
+ *   --dsw2 N       the same for DSW2 (N in decimal or 0x hex)
+ *   --opts N       the port's own options (S18_OPT_*), instead of the default
+ *   --upright      turn a vertical game's picture up (a canvas of 240x320)
+ *   --turned       turn the picture half round
  *   --hash FILE    write, per frame, a CRC32 of the 68000's RAM and the video
  *                  RAM, for comparing two builds of the core
  *
@@ -86,7 +89,8 @@
 #define CANVAS_W 320
 #define CANVAS_H 240
 #define MAX_PIXELS (CANVAS_W * CANVAS_H)
-static const int canvas_w = CANVAS_W, canvas_h = CANVAS_H;
+static int canvas_w = CANVAS_W, canvas_h = CANVAS_H; /* the other way round for an upright view */
+static s18_view_t view = S18_VIEW_RASTER;
 
 /* --profile: the 68000's instructions per ROM page and per handler, from
  * Musashi's instruction hook (S18_M68K_PROFILE, m68kconf.h) */
@@ -440,7 +444,7 @@ int main(int argc, char **argv)
     int hold_from = -1, hold_to = -1;
     const char *inputs_path = NULL;
     uint32_t hold_bits = 0;
-    int dsw[S18_DIP_PORTS] = {-1, -1};
+    int dsw[S18_DIP_PORTS] = {-1, -1, -1};
     const char *profile_path = NULL;
     const char *video_path = NULL, *wav_path = NULL, *hash_path = NULL;
     int key_at[MAX_KEYS], nkeys = 0;
@@ -471,6 +475,16 @@ int main(int argc, char **argv)
             const int port = argv[a][5] - '1';
             dsw[port] = (int)strtol(argv[++a], NULL, 0);
         }
+        else if (!strcmp(argv[a], "--opts") && a + 1 < argc)
+            dsw[S18_DIP_OPTS] = (int)strtol(argv[++a], NULL, 0);
+        else if (!strcmp(argv[a], "--upright"))
+        {
+            view = S18_VIEW_UPRIGHT;
+            canvas_w = CANVAS_H;
+            canvas_h = CANVAS_W;
+        }
+        else if (!strcmp(argv[a], "--turned"))
+            view = S18_VIEW_TURNED;
         else if (!strcmp(argv[a], "--hold") && a + 3 < argc)
         {
             hold_bits = (uint32_t)strtoul(argv[++a], NULL, 16);
@@ -616,7 +630,7 @@ int main(int argc, char **argv)
     const uint8_t *parts[S18_P_COUNT];
     uint32_t part_sizes[S18_P_COUNT];
     double t0 = now_s();
-    const s18_files_t got = s18_load((s18_set_id_t)set, variant, &io, dir, host_alloc, free, parts, part_sizes);
+    const s18_files_t got = s18_load((s18_set_id_t)set, variant, &io, dir, host_alloc, free, S18_ALL_PARTS, parts, part_sizes);
     if (got != s18_variant_files((s18_set_id_t)set, variant))
     {
         printf("%s (%s): loading failed\n", si->title, si->variant_set[variant]);
@@ -673,7 +687,7 @@ int main(int argc, char **argv)
     s18_pads_t pads;
     s18_pads_reset(&pads);
     pads.wait_release = 0;
-    pads.xy_b3 = 0; /* Moonwalker: two buttons */
+    pads.xy_b3 = s18_sets[set].nbuttons > 2; /* Moonwalker: two buttons */
     profiling = profile_path != NULL && profile_from == 0;
     uint32_t pad = 0; /* live: the keyboard */
     int quit = 0;
@@ -760,7 +774,7 @@ int main(int argc, char **argv)
                 if (parts[p])
                     free((void *)parts[p]);
             snprintf(dir, sizeof(dir), "%s/%s", romroot, s18_sets[other].folder);
-            if (s18_load((s18_set_id_t)other, ov, &io, dir, host_alloc, free, parts, part_sizes) !=
+            if (s18_load((s18_set_id_t)other, ov, &io, dir, host_alloc, free, S18_ALL_PARTS, parts, part_sizes) !=
                     s18_variant_files((s18_set_id_t)other, ov) ||
                 !s18_start((s18_set_id_t)other, ov, parts, part_sizes, fast_alloc, host_alloc))
             {
@@ -787,8 +801,22 @@ int main(int argc, char **argv)
         s18_sound_frame(evframe, ev, nev, audio, SAMPLES_PER_FRAME);
         double tc = now_s();
         s18_render_begin();
-        for (int y = 0; y < S18_H; y += 16) /* in bands, as the board draws */
-            s18_render_rows(fb + (y + (CANVAS_H - S18_H) / 2) * CANVAS_W, CANVAS_W, y, y + 16);
+        static uint16_t band[S18_BAND * S18_W];
+        const int guard = s18_guard_on();
+        const int pic_w = view == S18_VIEW_UPRIGHT ? S18_H : S18_W, pic_h = view == S18_VIEW_UPRIGHT ? S18_W : S18_H;
+        uint16_t *const pic = fb + (canvas_h - pic_h) / 2 * canvas_w + (canvas_w - pic_w) / 2;
+        for (int y = 0; y < S18_H; y += S18_BAND) /* in bands, as the board draws */
+        {
+            if (view == S18_VIEW_RASTER && !(guard && s18_guard_soft()))
+            {
+                s18_render_rows(pic + y * canvas_w, canvas_w, y, y + S18_BAND);
+                if (guard)
+                    s18_guard_look(pic + y * canvas_w, canvas_w, y);
+                continue;
+            }
+            s18_render_rows(band, S18_W, y, y + S18_BAND);
+            s18_show_band(pic, canvas_w, view, band, y, guard);
+        }
         double td = now_s();
         t_emu += tb - ta;
         t_snd += tc - tb;
@@ -904,13 +932,13 @@ int main(int argc, char **argv)
                         break;
                 }
                 /* the pixels the layer draws */
-                extern int s18_vdp_line(int y, uint8_t *out);
-                static uint8_t line[320];
+                extern int s18_vdp_line(int y);
+                extern const uint8_t *const s18_vdp_pixels;
                 int npx = 0;
                 for (int y = 0; y < 224; y++)
-                    if (s18_vdp_line(y, line))
+                    if (s18_vdp_line(y))
                         for (int x = 0; x < 320; x++)
-                            npx += line[x] != 0;
+                            npx += s18_vdp_pixels[x] != 0;
                 if (na || nb || ns || npx)
                 {
                     printf("VDP content at frame %d: plane A %d entries, B %d, sprites %d, %d pixels (mixing %02x)\n",

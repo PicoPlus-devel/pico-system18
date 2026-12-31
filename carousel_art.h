@@ -9,12 +9,30 @@ extern "C" {
 #endif
 extern const uint16_t carousel_mwalk_555[];
 extern const uint16_t carousel_mwalk_444[];
+extern const uint16_t carousel_shdancer_555[];
+extern const uint16_t carousel_shdancer_444[];
+extern const uint16_t carousel_astorm_555[];
+extern const uint16_t carousel_astorm_444[];
+extern const uint16_t carousel_bloxeed_555[];
+extern const uint16_t carousel_bloxeed_444[];
+extern const uint16_t carousel_cltchitr_555[];
+extern const uint16_t carousel_cltchitr_444[];
+extern const uint16_t carousel_ddcrew_555[];
+extern const uint16_t carousel_ddcrew_444[];
+extern const uint16_t carousel_desertbr_555[];
+extern const uint16_t carousel_desertbr_444[];
+extern const uint16_t carousel_hamaway_555[];
+extern const uint16_t carousel_hamaway_444[];
+extern const uint16_t carousel_lghost_555[];
+extern const uint16_t carousel_lghost_444[];
+extern const uint16_t carousel_wwallyj_555[];
+extern const uint16_t carousel_wwallyj_444[];
 #ifdef __cplusplus
 }
 #endif
 
 // The pictures in the order of the spec, the port's set table: CAROUSEL_ART_TABLE(CAROUSEL_PIC)
-#define CAROUSEL_ART_TABLE(P) P(mwalk)
-#define CAROUSEL_ART_COUNT 1
+#define CAROUSEL_ART_TABLE(P) P(mwalk), P(shdancer), P(astorm), P(bloxeed), P(cltchitr), P(ddcrew), P(desertbr), P(hamaway), P(lghost), P(wwallyj)
+#define CAROUSEL_ART_COUNT 10
 
 #endif

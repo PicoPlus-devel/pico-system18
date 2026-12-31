@@ -1,7 +1,7 @@
 /*
- * Loading a set: the ROM files into their regions, then the parts the
- * machine runs from, after MAME's sega/segas18.cpp (license BSD-3-Clause,
- * Aaron Giles): its ROM layouts and gfx_segas18.
+ * Loading a set: the ROM files into the parts the machine runs from, after
+ * MAME's sega/segas18.cpp (license BSD-3-Clause, Aaron Giles): its ROM
+ * layouts and gfx_segas18.
  *
  *   - The 68000's program: a byte from each of two files in turn
  *     (ROM_LOAD16_BYTE), made 16-bit words in the host's byte order.
@@ -16,59 +16,111 @@
  *     one bank of FF for the empty ones (s18_sound_bank_map); Moonwalker
  *     fills 896 KB of the 2 MB. The 8751's program as it is.
  *
- * The program's and the sprites' lanes are put together in place: the even
- * lane is loaded into the upper half of the part, the odd one into memory
- * of its own, and the words are made from the start, which never overtakes
- * what is still to be read. A file MAME loads in two halves (ROM_CONTINUE)
- * goes to memory of its own first.
+ * The program, the tiles and the sprites are kept in banks, the ones that
+ * hold the same once (s18_set_info_t's bank_map). Every file goes into place
+ * a piece at a time as it is read, so a set needs no memory beyond its parts.
  */
 #include "s18_internal.h"
-
-#include <stdlib.h>
 
 typedef struct
 {
     const s18_set_info_t *s;
-    uint8_t *region[S18_R_COUNT];
-    uint32_t size[S18_R_COUNT];  /* the variant's sizes of the regions */
-    uint8_t own[S18_R_COUNT];    /* the region is memory of its own (freed after) */
-    uint8_t *staging[64];        /* the files loaded in two halves */
-    void *(*alloc)(uint32_t);
-    int failed;
+    uint8_t *out[S18_P_COUNT];
+    uint32_t size[S18_R_COUNT]; /* the variant's sizes of the regions */
     uint16_t sound_map[S18_SOUND_BANKS]; /* s18_sound_bank_map */
 } load_ctx_t;
 
-static uint8_t *dest(void *arg, int i)
+static inline uint32_t bank_of(const load_ctx_t *c, int kind, uint32_t b)
 {
-    load_ctx_t *c = (load_ctx_t *)arg;
-    const s18_romfile_t *f = &c->s->files[i];
-    if (!c->region[f->region])
-        return NULL;
-    const uint32_t end = f->cont ? (f->offset > f->cont ? f->offset : f->cont) + f->size / 2 : f->offset + f->size;
-    if (end > c->size[f->region])
+    const uint8_t *map = c->s->bank_map[kind];
+    return map ? map[b] : b;
+}
+
+/* bytes of one lane (lane 0: the even addresses, the words' high bytes) from
+ * lane offset o on, into the part's words, by banks of 64 KB */
+static void put_lane(const load_ctx_t *c, uint8_t *part, int kind, int lane, uint32_t o, const uint8_t *data,
+                     uint32_t len)
+{
+    while (len)
     {
-        c->failed = 1; /* a table error: the file does not fit the region */
-        return NULL;
+        const uint32_t in_bank = o & 0x7fff;
+        uint32_t n = 0x8000 - in_bank;
+        if (n > len)
+            n = len;
+        uint8_t *d = part + bank_of(c, kind, o >> 15) * 0x10000 + 2 * in_bank + (lane ^ 1);
+        for (uint32_t k = 0; k < n; k++)
+            d[2 * k] = data[k];
+        o += n;
+        data += n;
+        len -= n;
     }
-    if (f->cont)
+}
+
+/* bytes of one bit plane: a row of 8 pixels each, 8 rows a tile, by banks of
+ * 1024 tiles */
+static void put_plane(const load_ctx_t *c, uint32_t *part, int plane, uint32_t o, const uint8_t *data, uint32_t len)
+{
+    /* 4 bits, the leftmost pixel in the top one, to 4 pixels of 4 bits, the
+     * leftmost in the low nibble */
+    static const uint16_t spread[16] = {0x0000, 0x1000, 0x0100, 0x1100, 0x0010, 0x1010, 0x0110, 0x1110,
+                                        0x0001, 0x1001, 0x0101, 0x1101, 0x0011, 0x1011, 0x0111, 0x1111};
+    const uint32_t keep = ~(0x11111111u << plane);
+    while (len)
     {
-        if (!c->staging[i])
-            c->staging[i] = (uint8_t *)c->alloc(f->size);
-        if (!c->staging[i])
-            c->failed = 1;
-        return c->staging[i];
-    }
-    if (f->region == S18_R_SOUND)
-    {
-        /* the banks a file fills are consecutive in the packed part too */
-        if (f->offset & 0x1fff)
+        const uint32_t in_bank = o & 0x1fff;
+        uint32_t n = 0x2000 - in_bank;
+        if (n > len)
+            n = len;
+        uint32_t *d = part + bank_of(c, S18_BANKS_TILES, o >> 13) * 0x2000 + in_bank;
+        for (uint32_t k = 0; k < n; k++)
         {
-            c->failed = 1; /* the packing needs files on a bank boundary */
-            return NULL;
+            const uint32_t px = spread[data[k] >> 4] | ((uint32_t)spread[data[k] & 15] << 16);
+            d[k] = (d[k] & keep) | (px << plane);
         }
-        return c->region[f->region] + (uint32_t)c->sound_map[f->offset >> 13] * 0x2000;
+        o += n;
+        data += n;
+        len -= n;
     }
-    return c->region[f->region] + f->offset;
+}
+
+static void put(void *arg, int i, uint32_t ofs, const uint8_t *data, uint32_t len)
+{
+    const load_ctx_t *c = (const load_ctx_t *)arg;
+    const s18_romfile_t *f = &c->s->files[i];
+    uint32_t o = f->offset + ofs;
+    switch (f->region)
+    {
+    case S18_R_MAIN_EVEN:
+    case S18_R_MAIN_ODD:
+        put_lane(c, c->out[S18_P_MAIN], S18_BANKS_MAIN, f->region == S18_R_MAIN_ODD, o, data, len);
+        break;
+    case S18_R_SPRITES_EVEN:
+    case S18_R_SPRITES_ODD:
+        put_lane(c, c->out[S18_P_SPRITES], S18_BANKS_SPRITES, f->region == S18_R_SPRITES_ODD, o, data, len);
+        break;
+    case S18_R_TILES:
+    {
+        /* a file holds one plane */
+        const uint32_t plane_size = c->size[S18_R_TILES] / 3;
+        put_plane(c, (uint32_t *)c->out[S18_P_TILES], (int)(o / plane_size), o % plane_size, data, len);
+        break;
+    }
+    case S18_R_SOUND:
+        while (len)
+        {
+            uint32_t n = 0x2000 - (o & 0x1fff);
+            if (n > len)
+                n = len;
+            memcpy(c->out[S18_P_SOUND] + (uint32_t)c->sound_map[o >> 13] * 0x2000 + (o & 0x1fff), data, n);
+            o += n;
+            data += n;
+            len -= n;
+        }
+        break;
+    case S18_R_MCU:
+        memcpy(c->out[S18_P_MCU] + o, data, len);
+        break;
+    }
 }
 
 int s18_sound_bank_map(s18_set_id_t set, int v, uint16_t *map)
@@ -87,172 +139,104 @@ int s18_sound_bank_map(s18_set_id_t set, int v, uint16_t *map)
     }
     int n = 0;
     for (int b = 0; b < S18_SOUND_BANKS; b++)
-        if (used[b])
-            map[b] = (uint16_t)n++;
-    for (int b = 0; b < S18_SOUND_BANKS; b++)
-        if (!used[b])
-            map[b] = (uint16_t)n;
+        n += used[b];
+    for (int b = 0, k = 0; map && b < S18_SOUND_BANKS; b++)
+        map[b] = (uint16_t)(used[b] ? k++ : n);
     return n + 1;
-}
-
-/* even and odd bytes, n of each, into n words at out; even may be the upper
- * half of out */
-static void join_words(uint16_t *out, const uint8_t *even, const uint8_t *odd, uint32_t n)
-{
-    for (uint32_t k = 0; k < n; k++)
-    {
-        const uint16_t w = (uint16_t)((even[k] << 8) | odd[k]);
-        out[k] = w;
-    }
-}
-
-/* gfx_8x8x3_planar to 4 bits a pixel */
-static void convert_tiles(const uint8_t *planes, uint32_t plane_size, uint32_t *out)
-{
-    const uint32_t ntiles = plane_size / 8;
-    const uint8_t *p0 = planes, *p1 = planes + plane_size, *p2 = planes + 2 * plane_size;
-    for (uint32_t t = 0; t < ntiles; t++)
-        for (int r = 0; r < 8; r++)
-        {
-            const uint32_t o = t * 8 + (uint32_t)r;
-            const uint8_t b0 = p0[o], b1 = p1[o], b2 = p2[o];
-            uint32_t w = 0;
-            for (int x = 0; x < 8; x++)
-            {
-                const int s = 7 - x;
-                const uint32_t pen = (uint32_t)((((b2 >> s) & 1) << 2) | (((b1 >> s) & 1) << 1) | ((b0 >> s) & 1));
-                w |= pen << (4 * x);
-            }
-            out[o] = w;
-        }
 }
 
 void s18_part_sizes(s18_set_id_t set, int v, uint32_t *sizes)
 {
-    const s18_set_info_t *s = &s18_sets[set];
+    int main_banks, tile_banks, sprite_banks;
+    s18_banks(set, v, S18_BANKS_MAIN, &main_banks);
+    s18_banks(set, v, S18_BANKS_TILES, &tile_banks);
+    s18_banks(set, v, S18_BANKS_SPRITES, &sprite_banks);
     for (int p = 0; p < S18_P_COUNT; p++)
         sizes[p] = 0;
-    sizes[S18_P_MAIN] = 2 * s18_region_size(set, v, S18_R_MAIN_EVEN);
-    sizes[S18_P_SPRITES] = 2 * s18_region_size(set, v, S18_R_SPRITES_EVEN);
-    sizes[S18_P_TILES] = s18_region_size(set, v, S18_R_TILES) / 3 * 4; /* 8 rows of 3 bytes -> 8 rows of 4 */
-    uint16_t map[S18_SOUND_BANKS];
-    sizes[S18_P_SOUND] = (uint32_t)s18_sound_bank_map(set, v, map) * 0x2000;
-    if (s->variant_mcu[v] == 1)
+    sizes[S18_P_MAIN] = (uint32_t)main_banks * 0x10000;
+    sizes[S18_P_TILES] = (uint32_t)tile_banks * 0x8000;
+    sizes[S18_P_SPRITES] = (uint32_t)sprite_banks * 0x10000;
+    sizes[S18_P_SOUND] = (uint32_t)s18_sound_bank_map(set, v, NULL) * 0x2000;
+    if (s18_sets[set].variant_mcu[v] == 1)
         sizes[S18_P_MCU] = s18_region_size(set, v, S18_R_MCU);
 }
 
-s18_files_t s18_load(s18_set_id_t set, int v, const s18_io_t *io, const char *dir, void *(*alloc)(uint32_t),
-                     void (*free_fn)(void *), const uint8_t **parts, uint32_t *part_sizes)
+/* Whether every file lies inside its region (else the tables are wrong, and
+ * nothing is loaded). */
+static int files_fit(const load_ctx_t *c, s18_files_t want)
 {
-    const s18_set_info_t *s = &s18_sets[set];
-    load_ctx_t c;
-    memset(&c, 0, sizeof(c));
-    c.s = s;
-    c.alloc = alloc;
-    for (int r = 0; r < S18_R_COUNT; r++)
-        c.size[r] = s18_region_size(set, v, r);
-    s18_sound_bank_map(set, v, c.sound_map);
-    uint8_t *out[S18_P_COUNT];
-    uint32_t out_size[S18_P_COUNT];
-    for (int p = 0; p < S18_P_COUNT; p++)
+    for (int i = 0; i < c->s->nfiles; i++)
     {
-        out[p] = NULL;
-        out_size[p] = 0;
-        parts[p] = NULL;
-        part_sizes[p] = 0;
+        const s18_romfile_t *f = &c->s->files[i];
+        if ((want & ((s18_files_t)1 << i)) && f->offset + f->size > c->size[f->region])
+            return 0;
     }
-    uint8_t *tiles_raw = NULL;
+    return 1;
+}
 
-    const uint32_t main_half = s18_region_size(set, v, S18_R_MAIN_EVEN);
-    const uint32_t spr_half = s18_region_size(set, v, S18_R_SPRITES_EVEN);
-    const uint32_t tiles_raw_size = s18_region_size(set, v, S18_R_TILES);
+s18_files_t s18_parts_files(s18_set_id_t set, int v, unsigned mask)
+{
+    static const uint8_t part_of[S18_R_COUNT] = {
+        [S18_R_MAIN_EVEN] = S18_P_MAIN,       [S18_R_MAIN_ODD] = S18_P_MAIN,       [S18_R_TILES] = S18_P_TILES,
+        [S18_R_SPRITES_EVEN] = S18_P_SPRITES, [S18_R_SPRITES_ODD] = S18_P_SPRITES, [S18_R_SOUND] = S18_P_SOUND,
+        [S18_R_MCU] = S18_P_MCU,
+    };
+    const s18_set_info_t *s = &s18_sets[set];
+    s18_files_t files = s18_variant_files(set, v);
+    for (int i = 0; i < s->nfiles; i++)
+        if (!(mask & (1u << part_of[s->files[i].region])))
+            files &= ~((s18_files_t)1 << i);
+    return files;
+}
+
+s18_files_t s18_load(s18_set_id_t set, int v, const s18_io_t *io, const char *dir, void *(*alloc)(uint32_t),
+                     void (*free_fn)(void *), unsigned mask, const uint8_t **parts, uint32_t *part_sizes)
+{
+    uint32_t out_size[S18_P_COUNT];
     s18_part_sizes(set, v, out_size);
     for (int p = 0; p < S18_P_COUNT; p++)
     {
+        if (!(mask & (1u << p)))
+            out_size[p] = 0;
+        parts[p] = NULL;
+        part_sizes[p] = 0;
+    }
+
+    /* not on the stack, which is small on the board */
+    load_ctx_t *c = (load_ctx_t *)alloc(sizeof(load_ctx_t));
+    if (!c)
+        return 0;
+    memset(c, 0, sizeof(*c));
+    c->s = &s18_sets[set];
+    for (int r = 0; r < S18_R_COUNT; r++)
+        c->size[r] = s18_region_size(set, v, r);
+    s18_sound_bank_map(set, v, c->sound_map);
+
+    const s18_files_t want = s18_parts_files(set, v, mask);
+    s18_files_t got = 0;
+    int ok = files_fit(c, want);
+    for (int p = 0; ok && p < S18_P_COUNT; p++)
+    {
         if (!out_size[p])
             continue;
-        out[p] = (uint8_t *)alloc(out_size[p]);
-        if (!out[p])
-            goto fail;
-        /* the sound region is MAME's ROMREGION_ERASEFF */
-        memset(out[p], p == S18_P_SOUND ? 0xff : 0, out_size[p]);
+        c->out[p] = (uint8_t *)alloc(out_size[p]);
+        if (!c->out[p])
+            ok = 0;
+        else /* the sound region is MAME's ROMREGION_ERASEFF */
+            memset(c->out[p], p == S18_P_SOUND ? 0xff : 0, out_size[p]);
     }
-    tiles_raw = (uint8_t *)alloc(tiles_raw_size);
-    if (!tiles_raw)
-        goto fail;
-    memset(tiles_raw, 0, tiles_raw_size);
-    c.region[S18_R_MAIN_EVEN] = out[S18_P_MAIN] + main_half;
-    c.region[S18_R_SPRITES_EVEN] = out[S18_P_SPRITES] + spr_half;
-    c.region[S18_R_TILES] = tiles_raw;
-    c.region[S18_R_SOUND] = out[S18_P_SOUND];
-    c.region[S18_R_MCU] = out[S18_P_MCU];
-    static const uint8_t own[] = {S18_R_MAIN_ODD, S18_R_SPRITES_ODD};
-    for (unsigned k = 0; k < sizeof(own); k++)
+    if (ok)
+        got = s18_load_files(set, want, io, dir, put, c);
+    for (int p = 0; p < S18_P_COUNT; p++)
     {
-        const int r = own[k];
-        const uint32_t rsize = s18_region_size(set, v, r);
-        if (!rsize)
-            continue;
-        c.region[r] = (uint8_t *)alloc(rsize);
-        if (!c.region[r])
-            goto fail;
-        c.own[r] = 1;
-        memset(c.region[r], 0, rsize);
-    }
-
-    const s18_files_t want = s18_variant_files(set, v);
-    s18_files_t got = s18_load_files(set, want, io, dir, dest, &c);
-    if (c.failed)
-        goto fail;
-    if (got != want)
-        goto out;
-
-    /* the files in two halves */
-    for (int i = 0; i < s->nfiles; i++)
-    {
-        if (!c.staging[i])
-            continue;
-        const s18_romfile_t *f = &s->files[i];
-        uint8_t *r = c.region[f->region];
-        memcpy(r + f->offset, c.staging[i], f->size / 2);
-        memcpy(r + f->cont, c.staging[i] + f->size / 2, f->size / 2);
-        free_fn(c.staging[i]);
-        c.staging[i] = NULL;
-    }
-
-    join_words((uint16_t *)out[S18_P_MAIN], c.region[S18_R_MAIN_EVEN], c.region[S18_R_MAIN_ODD], main_half);
-    join_words((uint16_t *)out[S18_P_SPRITES], c.region[S18_R_SPRITES_EVEN], c.region[S18_R_SPRITES_ODD],
-               spr_half);
-    convert_tiles(tiles_raw, tiles_raw_size / 3, (uint32_t *)out[S18_P_TILES]);
-    free_fn(tiles_raw);
-    tiles_raw = NULL;
-
-    for (int r = 0; r < S18_R_COUNT; r++)
-        if (c.own[r])
+        if (ok && got == want)
         {
-            free_fn(c.region[r]);
-            c.own[r] = 0;
+            parts[p] = c->out[p];
+            part_sizes[p] = out_size[p];
         }
-    for (int p = 0; p < S18_P_COUNT; p++)
-    {
-        parts[p] = out[p];
-        part_sizes[p] = out_size[p];
+        else if (c->out[p])
+            free_fn(c->out[p]);
     }
-    return got;
-
-fail:
-    got = 0;
-out:
-    for (int i = 0; i < 64; i++)
-        if (c.staging[i])
-            free_fn(c.staging[i]);
-    if (tiles_raw)
-        free_fn(tiles_raw);
-    for (int r = 0; r < S18_R_COUNT; r++)
-        if (c.own[r])
-            free_fn(c.region[r]);
-    for (int p = 0; p < S18_P_COUNT; p++)
-        if (out[p])
-            free_fn(out[p]);
+    free_fn(c);
     return got;
 }
