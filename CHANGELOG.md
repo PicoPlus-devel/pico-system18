@@ -17,7 +17,7 @@ An emulator of ten arcade games of Sega's System 18 board (1989-1992) for RP2350
 
 ## v0.1
 
-<img src="https://github.com/PicoPlus-devel/pico-system18/raw/main/docs/screenshots/menu.png" alt="The splash screen, the game list, the settings over a running game and the list in the Light theme">
+<img src="https://github.com/PicoPlus-devel/pico-system18/raw/main/docs/screenshots/menu.png" alt="The splash screen, the game list, the settings over a running game and the list with another game selected">
 
 - First release, with ten games: *Michael Jackson's Moonwalker*, *Shadow Dancer*, *Alien Storm*, *Bloxeed*, *Clutch Hitter*, *D. D. Crew*, *Desert Breaker*, *Hammer Away*, *Laser Ghost* and *Wally wo Sagase!*. See [Game data](https://github.com/PicoPlus-devel/pico-system18#game-data) in the readme for the files that are needed.
 - With more than one game on the SD card, a carousel lets you choose.
