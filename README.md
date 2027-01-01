@@ -35,7 +35,7 @@ It uses the same menu, display, audio and controller framework as this family of
 
 **updateAll can download the ROM sets.** updateAll, the ROM set installer included in every release as `updateAll.exe` (Windows; a Python version for Linux and macOS is available in pico-bootLoader), downloads the sets from a third-party database when they are not at hand and installs them on the SD card. The user remains responsible for holding the rights to the sets. See [Game data](#game-data).
 
-The emulator can also be started from [pico-bootLoader](https://github.com/PicoPlus-devel/pico-bootLoader), where it appears in the Arcade category.
+The emulator can also be started from [pico-bootLoader](https://github.com/PicoPlus-devel/pico-bootLoader), from the first release after v0.14.1 on; it appears there in the Arcade category.
 
 ***
 
@@ -123,7 +123,7 @@ The games as the emulator draws them. The pictures were captured with the [host 
 ## Status and limitations
 
 > [!NOTE]
-> This is work in progress. Development and testing take place on the host test harness and on the Adafruit Fruit Jam; the other boards need more testing.
+> This is work in progress. Development and testing take place on the host test harness and on the Adafruit Fruit Jam, with a monitor and with the Touch Deck; the other boards need more testing.
 
 Worth knowing before you start:
 

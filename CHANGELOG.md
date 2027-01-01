@@ -1,6 +1,6 @@
 # pico-system18
 
-**v0.1** is the first release: ten arcade games of Sega's System 18 board, among them Michael Jackson's Moonwalker, Shadow Dancer and Alien Storm, on RP2350 boards with PSRAM, on an HDMI monitor or the Fruit Jam Touch Deck.
+**v1.0** is the first release: ten arcade games of Sega's System 18 board, among them Michael Jackson's Moonwalker, Shadow Dancer and Alien Storm, on RP2350 boards with PSRAM, on an HDMI monitor or the Fruit Jam Touch Deck.
 
 An emulator of ten arcade games of Sega's System 18 board (1989-1992) for RP2350 boards with PSRAM and HDMI output. Besides HDMI, LCD screens are supported, starting with the Fruit Jam Touch Deck.
 
@@ -15,7 +15,7 @@ An emulator of ten arcade games of Sega's System 18 board (1989-1992) for RP2350
 
 # Changelog
 
-## v0.1
+## v1.0
 
 <img src="https://github.com/PicoPlus-devel/pico-system18/raw/main/docs/screenshots/menu.png" alt="The splash screen, the game list, the settings over a running game and the list with another game selected">
 
@@ -28,9 +28,13 @@ An emulator of ten arcade games of Sega's System 18 board (1989-1992) for RP2350
 - The games run at 60 Hz, which is 4.8% faster than the arcade board. In the busiest scenes of some games, such as Alien Storm and Laser Ghost, not every picture is drawn; the speed of the game and its sound do not change.
 - The DIP switches can be changed in the settings menu. A change restarts the game; the menu asks first.
 - There are no save states, and a high score is kept only until the board is reset or switched off.
-- Tested on the Adafruit Fruit Jam. The other boards have not been tested yet.
+- *updateAll.exe*, a program for Windows that is included in this release, installs the games' ROM sets on the SD card. The sets themselves are not included.
+- Tested on the Adafruit Fruit Jam, with a monitor and with the Touch Deck. The other boards have not been tested yet.
 
+<a name="downloads___"></a>
 ## Downloads by configuration
+
+The ROM set installer for Windows: [updateAll.exe](https://github.com/PicoPlus-devel/pico-system18/releases/latest/download/updateAll.exe)
 
 Binaries for each configuration are listed below. Only RP2350-based boards with HSTX video output and PSRAM are supported.
 
