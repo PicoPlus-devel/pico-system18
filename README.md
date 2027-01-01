@@ -122,9 +122,6 @@ The games as the emulator draws them. The pictures were captured with the [host 
 
 ## Status and limitations
 
-> [!NOTE]
-> This is work in progress. Development and testing take place on the host test harness and on the Adafruit Fruit Jam, with a monitor and with the Touch Deck; the other boards need more testing.
-
 Worth knowing before you start:
 
 - **PSRAM is required.** A game's data, 0.7 to 7.9 MB, is built in PSRAM each time it starts, which takes up to about six seconds; a bar shows the progress. A board without PSRAM shows a screen that says so.
