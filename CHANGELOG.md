@@ -29,7 +29,6 @@ An emulator of ten arcade games of Sega's System 18 board (1989-1992) for RP2350
 - The DIP switches can be changed in the settings menu. A change restarts the game; the menu asks first.
 - There are no save states, and a high score is kept only until the board is reset or switched off.
 - *updateAll.exe*, a program for Windows that is included in this release, installs the games' ROM sets on the SD card. The sets themselves are not included.
-- Tested on the Adafruit Fruit Jam, with a monitor and with the Touch Deck. The other boards have not been tested yet.
 
 <a name="downloads___"></a>
 ## Downloads by configuration
