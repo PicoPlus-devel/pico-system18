@@ -1861,20 +1861,36 @@ static void paintBorders()
 
 // The frame rate and the HSTX auto-resyncs since boot, in the border above
 // the picture (one row of text): "60 R0" ("R" and a digit, "R+" from 10 on;
-// the serial log gives the exact total with each resync). On the tall canvas,
-// which has none, over the picture.
+// the serial log gives the exact total with each resync). An upright picture
+// fills the tall canvas from top to bottom: there the characters stand below
+// each other in the border at the left, which is one character wide. Over the
+// picture the next one would be drawn across them before the display is there.
+static_assert((TALL_W - S18_H) / 2 >= FONT_CHAR_WIDTH, "the overlay must fit beside an upright picture");
 static void drawFps()
 {
-    char s[3] = {(char)('0' + (fps / 10) % 10), (char)('0' + fps % 10), 0};
-    overlayText(1, 0, s, rgb(255, 255, 255), rgb(0, 0, 0));
+    const uint16_t white = rgb(255, 255, 255), black = rgb(0, 0, 0);
+    char s[6] = {(char)('0' + (fps / 10) % 10), (char)('0' + fps % 10), 0};
 #if FRENS_HDMI // the LCD (FRENS_LCD) has no resyncs
     const int n = get_video_output_resync_count();
-    char r[3] = {'R', (char)(n < 10 ? '0' + n : '+'), 0};
-    overlayText(4, 0, r, rgb(255, 255, 255), rgb(0, 0, 0));
+    s[2] = ' ';
+    s[3] = 'R';
+    s[4] = (char)(n < 10 ? '0' + n : '+');
 #endif
+    if (fbHeight > SCREENHEIGHT)
+    {
+        for (int i = 0; s[i]; i++)
+        {
+            const char c[2] = {s[i], 0};
+            overlayText(0, i, c, white, black);
+        }
+    }
+    else
+    {
+        overlayText(1, 0, s, white, black);
+    }
 #if S18_FRAME_STATS
     // the measuring build: the last window's times (statsAdd)
-    overlayText(7, 0, statsLine, rgb(255, 255, 0), rgb(0, 0, 0));
+    overlayText(7, 0, statsLine, rgb(255, 255, 0), black);
 #endif
 }
 
